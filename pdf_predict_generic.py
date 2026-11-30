@@ -156,12 +156,24 @@ def predict_day(cfg):
                      "heads": " ".join(str(h) for h in __import__("manshu").head2_lanes(
                          None, first={ln: float(p1.get(ln, 0.0)) for ln in range(1, 7)})),
                      "head_names": " ".join(names[rk].get(int(h), "") for h in __import__("manshu").head2_lanes(
-                         None, first={ln: float(p1.get(ln, 0.0)) for ln in range(1, 7)}))})
+                         None, first={ln: float(p1.get(ln, 0.0)) for ln in range(1, 7)})),
+                     # 一覧（pre_exhibition_picks・manshu_chance_picks）に書くための値（本番の朝の予想と同じ形）
+                     "jcd": str(info.at[rk, "jcd"]).zfill(2), "model_version": f"pdf-{version}",
+                     "p_first_list": json.dumps([float(p1.get(ln, 0.0)) for ln in range(1, 7)]),
+                     "tickets_json": json.dumps([{"combo": t["combo"], "group": t["group"], "prob": float(t["prob"]),
+                                                 "stake": int(t["stake"])} for t in tickets.to_dict("records")],
+                                                ensure_ascii=False)})
     cands = pd.DataFrame(rows)
-    probs, longs, _ = manshu.predict_with_chain("pre", model, feats)
+    probs, longs, mversion = manshu.predict_with_chain("pre", model, feats)
     cands["manshu_prob"] = cands["race_key"].map(probs).astype(float)
     cands["longshot"] = cands["race_key"].map(
         lambda rk: " ".join(t["combo"] if isinstance(t, dict) else str(t) for t in longs.get(rk, [])))
+    cands["longshot_json"] = cands["race_key"].map(lambda rk: json.dumps(longs.get(rk, []), ensure_ascii=False))
+    tri = probs.attrs.get("tri")
+    by = ({rk: {str(c): round(float(p), 6) for c, p in zip(g["combo"], g["prob"])}
+           for rk, g in tri.groupby("race_key", sort=False)} if tri is not None else {})
+    cands["tri_probs_json"] = cands["race_key"].map(lambda rk: json.dumps(by.get(rk)) if by.get(rk) else "")
+    cands["manshu_model_version"] = f"pdf-{mversion}"
     return cands, programs
 
 
