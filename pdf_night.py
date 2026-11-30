@@ -84,7 +84,7 @@ def picks_markdown(c, date):
               "| 締切 | レース | 万舟の確率 | 頭1 / 頭2（1着の確率） | 外した本命 |", "|---|---|---|---|---|"]
     for r in c.sort_values("manshu_prob", ascending=False).head(10).sort_values("deadline").itertuples():
         pf = dict(x.split(":") for x in str(r.p_first).split())
-        fav = max(pf, key=lambda k: float(pf[k]))
+        fav = str(int(r.favorite_lane))  # 1着確率が同じくらいの艇があっても、予想の本命と同じ艇を出す
         heads = " / ".join(f"{h} {n}（{float(pf[h]):.0%}）"
                            for h, n in zip(str(r.heads).split(), str(r.head_names).split()))
         lines.append(f"| {r.deadline} | {r.venue}{r.race_no}R | {r.manshu_prob:.0%} | {heads} | "
