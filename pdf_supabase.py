@@ -17,6 +17,11 @@ PICK_COUNT = 10
 MANSHU_COUNT = 10
 
 
+def _tk(js):
+    """買い目（金額のある点だけ・確率は4桁）。SQL を短くするため。"""
+    return [{**t, "prob": round(float(t["prob"]), 4)} for t in json.loads(js) if int(t.get("stake", 0)) > 0]
+
+
 def _rows(c, date, after=None):
     iso = f"{date[:4]}-{date[4:6]}-{date[6:]}"
     if after:
@@ -27,8 +32,8 @@ def _rows(c, date, after=None):
             "race_no": int(r.race_no), "deadline": str(r.deadline), "pick_rank": i,
             "model_version": r.model_version, "hit_probability": round(float(r.hit_probability), 6),
             "favorite_lane": int(r.favorite_lane), "favorite_name": r.favorite_name,
-            "favorite_prob": round(float(r.favorite_prob), 6), "p_first": json.loads(r.p_first_list),
-            "tickets": json.loads(r.tickets_json), "picked_at": now}
+            "favorite_prob": round(float(r.favorite_prob), 6), "p_first": [round(x, 5) for x in json.loads(r.p_first_list)],
+            "tickets": _tk(r.tickets_json), "picked_at": now}
            for i, r in enumerate(picks.itertuples(), start=1)]
     ms = c[c["manshu_prob"].notna()].sort_values(["manshu_prob", "deadline"], ascending=[False, True]).head(MANSHU_COUNT)
     man = []
@@ -40,7 +45,7 @@ def _rows(c, date, after=None):
                     "manshu_prob": round(float(r.manshu_prob), 4), "manshu_model_version": r.manshu_model_version,
                     "model_version": r.model_version, "favorite_lane": int(r.favorite_lane),
                     "favorite_prob": round(float(r.favorite_prob), 6), "p_first": pf,
-                    "tickets": json.loads(r.tickets_json), "longshot_tickets": json.loads(r.longshot_json),
+                    "tickets": _tk(r.tickets_json), "longshot_tickets": json.loads(r.longshot_json)[:10],
                     # tri_probs（120通りの確率）はオッズから買い目を作るときだけ使う。オッズが無いので書かない
                     "head_axis_lane": ranked[1], "head_axis_prob": round(pf[ranked[1] - 1], 6),
                     "aim_error": "PDF予想のためオッズなし（頭2艇だけ）", "picked_at": now})
