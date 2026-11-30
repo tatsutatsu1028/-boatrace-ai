@@ -49,7 +49,9 @@ def build_inputs(date, venues, b_hist, pages_hist, k):
             rls.append(pd.concat([x[1] for x in parts], ignore_index=True))
             runs_all.append(pd.concat([x[2] for x in parts], ignore_index=True))
             continue
-        races = pdf_generic.read_venue(v["pdfs"], known)
+        # 読み取り済み（OCR は時間がかかるので、先に読んで保存した結果）があればそれを使う
+        races = (json.load(open(v["races_json"], encoding="utf-8")) if v.get("races_json")
+                 else pdf_generic.read_venue(v["pdfs"], known))
         lw = local_win_rates(k, date, jcd)
         for r in races:
             rk = f"{date}_{jcd}_{r['race_no']}"

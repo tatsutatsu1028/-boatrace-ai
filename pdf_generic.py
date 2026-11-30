@@ -31,8 +31,30 @@ def _times(ws):
     return out
 
 
-def page_blocks(page, known_ids):
-    ws = page.extract_words(extra_attrs=["size"])  # 文字の大きさが違う語をくっつけない
+def ocr_words(pdf_path, page_no, dpi=300):
+    """文字の入っていない（画像だけ・文字化けの）ページを画像にして OCR し、語の位置を pt 単位で返す。"""
+    import subprocess
+    import tempfile
+    from pathlib import Path
+
+    import pytesseract
+    from PIL import Image
+
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td) / "p"
+        subprocess.run(["pdftoppm", "-r", str(dpi), "-png", "-f", str(page_no + 1), "-l", str(page_no + 1),
+                        str(pdf_path), str(base)], check=True, capture_output=True)
+        img = sorted(Path(td).glob("p*.png"))[0]
+        d = pytesseract.image_to_data(Image.open(img), lang="jpn", config="--psm 11",
+                                      output_type=pytesseract.Output.DICT)
+    k = 72.0 / dpi
+    return [{"text": t.strip(), "x0": d["left"][i] * k, "top": d["top"][i] * k}
+            for i, t in enumerate(d["text"]) if t and t.strip()]
+
+
+def page_blocks(page, known_ids, ws=None):
+    if ws is None:
+        ws = page.extract_words(extra_attrs=["size"])  # 文字の大きさが違う語をくっつけない
     # 手元に無い登録番号（新人など）も拾い、あとで「6人中4人以上が既知」のまとまりだけ使う
     ids = [w for w in ws if re.fullmatch(r"\d{4}", w["text"]) and 2000 < int(w["text"]) < 6000]
     times = _times(ws)
@@ -68,7 +90,7 @@ def page_blocks(page, known_ids):
             top, x = r[0]["top"], r[0]["x0"]
             # まとまりの上（1.5行〜6行ぶん上まで）で、横に近い締切時刻
             cand = [(top - w["top"], abs(w["x0"] - x), t) for w, t in times
-                    if 0 < top - w["top"] < pitch * 6 and abs(w["x0"] - x) < 260]
+                    if 0 < top - w["top"] < pitch * 6 and abs(w["x0"] - x) < 360]
             if not cand:
                 continue
             cand.sort(key=lambda c: (c[0] // pitch, c[1]))
@@ -76,15 +98,21 @@ def page_blocks(page, known_ids):
     return blocks
 
 
-def read_venue(paths, known_ids):
-    """1会場の出走表PDF（複数可）→ [{"race_no", "deadline", "ids"}]（締切順に1R〜）。"""
+def read_venue(paths, known_ids, ocr=True, log=print):
+    """1会場の出走表PDF（複数可）→ [{"race_no", "deadline", "ids"}]（締切順に1R〜）。
+    文字として読めない（画像だけ・文字化けの）ページは OCR で読む。"""
     import pdfplumber
 
     blocks = []
     for p in paths:
         with pdfplumber.open(p) as pdf:
-            for page in pdf.pages:
-                blocks += page_blocks(page, known_ids)
+            for i, page in enumerate(pdf.pages):
+                got = page_blocks(page, known_ids)
+                if not got and ocr:
+                    got = page_blocks(page, known_ids, ws=ocr_words(p, i))
+                    if got and log:
+                        log(f"[PDF] OCR で読んだ: {p} {i + 1}ページ {len(got)}レース")
+                blocks += got
     seen, uniq = set(), []
     for b in sorted(blocks, key=lambda b: b["deadline"]):
         key = (b["deadline"], tuple(b["ids"]))
