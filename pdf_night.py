@@ -41,6 +41,9 @@ def run(date, out_dir, log=print, prev_dir=None, meta=None):
     for jcd, f in fetched.items():
         if not f["pdfs"]:
             continue
+        if meta and jcd not in meta:  # 開催画面に無い会場（前の日の残りのPDFなど）は使わない
+            log(f"{jcd} {f['venue']}: 開催画面に無いので使わない")
+            continue
         mh, bh = pdf_generic.equipment_hist(b, jcd)
         sha = _sha(f["pdfs"])
         prev = Path(prev_dir) / f"races_{jcd}.json" if prev_dir else None
