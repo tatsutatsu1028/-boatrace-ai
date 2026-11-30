@@ -120,4 +120,25 @@ def read_venue(paths, known_ids, ocr=True, log=print):
             continue
         seen.add(key)
         uniq.append(b)
-    return [{"race_no": i, "deadline": b["deadline"], "ids": b["ids"]} for i, b in enumerate(uniq, start=1)]
+    return number_races([{"deadline": b["deadline"], "ids": b["ids"]} for b in uniq])
+
+
+def _mins(hhmm):
+    h, m = hhmm.split(":")
+    return int(h) * 60 + int(m)
+
+
+def number_races(races):
+    """締切順のレースにレース番号を付ける。読めなかったレースがあっても番号がずれないよう、
+    締切の間隔が普段（中央値）の約2倍以上あいたところは、その分だけ番号を飛ばす。"""
+    if not races:
+        return []
+    ts = [_mins(r["deadline"]) for r in races]
+    gaps = [b - a for a, b in zip(ts, ts[1:])]
+    med = statistics.median(gaps) if gaps else 30
+    no = 1
+    out = [{**races[0], "race_no": 1}]
+    for g, r in zip(gaps, races[1:]):
+        no += max(1, round(g / med)) if med > 0 else 1
+        out.append({**r, "race_no": no})
+    return out
