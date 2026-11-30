@@ -141,7 +141,13 @@ def predict_day(cfg):
         rows.append({"race_key": rk, "venue": info.at[rk, "venue"], "race_no": int(info.at[rk, "race_no"]),
                      "deadline": info.at[rk, "deadline"], "hit_probability": float(hp), "favorite_lane": fav,
                      "favorite_name": names[rk].get(fav, ""), "favorite_prob": float(p1.max()),
-                     "tickets": " ".join(t["combo"] for t in tickets.to_dict("records"))})
+                     "tickets": " ".join(t["combo"] for t in tickets.to_dict("records")),
+                     "p_first": " ".join(f"{ln}:{p1.get(ln, 0.0):.3f}" for ln in range(1, 7)),
+                     # 万舟チャンスの頭（本番の HEAD2-NB2-28 と同じ: 1着確率の2番目・3番目の艇）
+                     "heads": " ".join(str(h) for h in __import__("manshu").head2_lanes(
+                         None, first={ln: float(p1.get(ln, 0.0)) for ln in range(1, 7)})),
+                     "head_names": " ".join(names[rk].get(int(h), "") for h in __import__("manshu").head2_lanes(
+                         None, first={ln: float(p1.get(ln, 0.0)) for ln in range(1, 7)}))})
     cands = pd.DataFrame(rows)
     probs, longs, _ = manshu.predict_with_chain("pre", model, feats)
     cands["manshu_prob"] = cands["race_key"].map(probs).astype(float)
