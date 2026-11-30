@@ -50,12 +50,15 @@ def build_inputs(date, venues, b_hist, pages_hist, k):
             runs_all.append(pd.concat([x[2] for x in parts], ignore_index=True))
             continue
         # 読み取り済み（OCR は時間がかかるので、先に読んで保存した結果）があればそれを使う
+        mh, bh = pdf_generic.equipment_hist(b_hist, jcd)
         races = (json.load(open(v["races_json"], encoding="utf-8")) if v.get("races_json")
-                 else pdf_generic.read_venue(v["pdfs"], known))
+                 else pdf_generic.read_venue(v["pdfs"], known, motor_hist=mh, boat_hist=bh))
         lw = local_win_rates(k, date, jcd)
         for r in races:
             rk = f"{date}_{jcd}_{r['race_no']}"
             for lane, rid in enumerate(r["ids"], start=1):
+                mot = (r.get("motors") or [None] * 6)[lane - 1]
+                bot = (r.get("boats") or [None] * 6)[lane - 1]
                 b = lb.loc[rid] if rid in lb.index else None
                 bl = lb_local.loc[(rid, jcd)] if (rid, jcd) in lb_local.index else None
                 pg = lp.loc[rid] if rid in lp.index else None
@@ -74,7 +77,11 @@ def build_inputs(date, venues, b_hist, pages_hist, k):
                     "national_2ren": g(b, "national_2ren"),
                     "local_win_rate": g(bl, "local_win_rate") if bl is not None else lw.get(rid, np.nan),
                     "local_2ren": g(bl, "local_2ren"),
-                    "motor_no": "", "motor_2ren": np.nan, "boat_no": "", "boat_2ren": np.nan,
+                    # モーター・ボート: PDFから読めた会場だけ（読めなければ空。2連率が無ければ過去の値）
+                    "motor_no": str(mot[0]) if mot else "",
+                    "motor_2ren": (mot[1] if mot and mot[1] is not None else mh.get(mot[0], np.nan)) if mot else np.nan,
+                    "boat_no": str(bot[0]) if bot else "",
+                    "boat_2ren": (bot[1] if bot and bot[1] is not None else bh.get(bot[0], np.nan)) if bot else np.nan,
                     "meet_results_raw": "", "hayami": "",
                 }]))
                 rls.append(pd.DataFrame([{

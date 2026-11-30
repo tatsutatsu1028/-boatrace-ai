@@ -52,6 +52,65 @@ def ocr_words(pdf_path, page_no, dpi=300):
             for i, t in enumerate(d["text"]) if t and t.strip()]
 
 
+def _num_tokens(ws, top, x, pitch):  # noqa: D401
+    """1艇の行（登録番号の行の上下約半行）で、登録番号より右にある整数と 10〜100 の小数。"""
+    band = [w for w in ws if top - 0.45 * pitch <= w["top"] <= top + 0.6 * pitch and w["x0"] > x + 10]
+    ints, decs = [], []
+    for w in band:
+        t = _z2h(w["text"]).strip()
+        if re.fullmatch(r"\d{1,2}", t) and 1 <= int(t) <= 99:
+            ints.append((w["x0"], int(t)))
+        elif re.fullmatch(r"\d{1,2}\.\d{1,2}", t) and 10 <= float(t) < 100:
+            decs.append((w["x0"], float(t)))
+    return ints, decs
+
+
+def _column(rows, hist, exclude=None, tol=0.6):  # exclude: 使わない列 (番号の位置, 2連率の位置)
+    """過去の値とほぼ一致する（差 tol 以内）(番号, 2連率) の組から、番号と2連率の列の位置（登録番号からの右への距離）を決める。
+    ページの中ではどの艇も同じ列にあるので、一致した組の位置の最頻値を使う。見つからなければ None。"""
+    from collections import Counter
+
+    votes = Counter()
+    for r in rows:
+        for dxi, n in r["ints"]:
+            if n not in hist or (exclude is not None and abs(dxi - exclude[0]) < 6):
+                continue
+            for dxd, v in r["decs"]:
+                if exclude is not None and abs(dxd - exclude[1]) < 6:
+                    continue
+                if 0 < dxd - dxi < 60 and abs(hist[n] - v) <= tol:
+                    votes[(round(dxi / 4), round(dxd / 4))] += 1
+    if not votes:
+        return None
+    (ci, cd), n = votes.most_common(1)[0]
+    return (ci * 4, cd * 4) if n >= 3 else None
+
+
+def _pick(tokens, at, tol=6):
+    near = [(abs(dx - at), val) for dx, val in tokens if abs(dx - at) <= tol]
+    return min(near)[1] if near else None
+
+
+def fill_equipment(blocks, motor_hist, boat_hist):
+    """ページ内の各レースの各艇に、モーター・ボートの番号と2連率を入れる（列が決まらなければ空）。"""
+    rows = [r for b in blocks for r in b.get("rows", [])]
+    mc = _column(rows, motor_hist)
+    bc = _column(rows, boat_hist, exclude=mc)
+    if mc and bc and bc[0] < mc[0]:  # ボートの欄はモーターの右（どの会場の出走表も同じ）
+        bc = None
+    for b in blocks:
+        b["motors"], b["boats"] = [], []
+        for r in b.get("rows", []):
+            for col, key in ((mc, "motors"), (bc, "boats")):
+                if col is None:
+                    b[key].append(None)
+                    continue
+                n = _pick(r["ints"], col[0])
+                v = _pick(r["decs"], col[1])
+                b[key].append([n, v] if n is not None else None)
+        b.pop("rows", None)
+
+
 def page_blocks(page, known_ids, ws=None):
     if ws is None:
         ws = page.extract_words(extra_attrs=["size"])  # 文字の大きさが違う語をくっつけない
@@ -94,11 +153,17 @@ def page_blocks(page, known_ids, ws=None):
             if not cand:
                 continue
             cand.sort(key=lambda c: (c[0] // pitch, c[1]))
-            blocks.append({"deadline": cand[0][2], "ids": [w["text"] for w in r], "top": top, "x": x})
+            rows = []
+            for w in r:
+                ints, decs = _num_tokens(ws, w["top"], w["x0"], pitch)
+                rows.append({"ints": [(xi - w["x0"], n) for xi, n in ints],
+                             "decs": [(xd - w["x0"], v) for xd, v in decs]})
+            blocks.append({"deadline": cand[0][2], "ids": [w["text"] for w in r], "top": top, "x": x,
+                           "rows": rows})
     return blocks
 
 
-def read_venue(paths, known_ids, ocr=True, log=print):
+def read_venue(paths, known_ids, ocr=True, log=print, motor_hist=None, boat_hist=None):
     """1会場の出走表PDF（複数可）→ [{"race_no", "deadline", "ids"}]（締切順に1R〜）。
     文字として読めない（画像だけ・文字化けの）ページは OCR で読む。"""
     import pdfplumber
@@ -112,6 +177,7 @@ def read_venue(paths, known_ids, ocr=True, log=print):
                     got = page_blocks(page, known_ids, ws=ocr_words(p, i))
                     if got and log:
                         log(f"[PDF] OCR で読んだ: {p} {i + 1}ページ {len(got)}レース")
+                fill_equipment(got, motor_hist or {}, boat_hist or {})
                 blocks += got
     seen, uniq = set(), []
     for b in sorted(blocks, key=lambda b: b["deadline"]):
@@ -120,7 +186,40 @@ def read_venue(paths, known_ids, ocr=True, log=print):
             continue
         seen.add(key)
         uniq.append(b)
-    return number_races([{"deadline": b["deadline"], "ids": b["ids"]} for b in uniq])
+    races = number_races([{"deadline": b["deadline"], "ids": b["ids"], "motors": b.get("motors"),
+                           "boats": b.get("boats")} for b in uniq])
+    return check_equipment(races)
+
+
+def equipment_hist(b_hist, jcd):
+    """手元の番組表から、その会場の (モーター番号→2連率, ボート番号→2連率)（最新の値）。"""
+    import pandas as pd
+
+    x = b_hist[b_hist["jcd"].astype(str).str.zfill(2) == str(jcd).zfill(2)].sort_values("race_date")
+    out = []
+    for no, v in (("motor_no", "motor_2ren"), ("boat_no", "boat_2ren")):
+        y = x.drop_duplicates(no, keep="last")
+        y = y[pd.to_numeric(y[v], errors="coerce").notna() & y[no].astype(str).str.strip().ne("")]
+        out.append({int(float(n)): float(val) for n, val in zip(y[no], y[v])})
+    return out[0], out[1]
+
+
+def check_equipment(races, min_pairs=5, min_rate=0.9):
+    """同じ日に2回走る選手は同じモーター・ボートに乗る。読んだ番号がそろわない会場は、読み違いとみなして空にする。"""
+    for key in ("motors", "boats"):
+        seen, agree, total = {}, 0, 0
+        for r in races:
+            for rid, eq in zip(r["ids"], r.get(key) or [None] * 6):
+                n = eq[0] if eq else None
+                if rid in seen and (n is not None or seen[rid] is not None):
+                    total += 1
+                    agree += seen[rid] == n
+                seen[rid] = n
+        ok = total >= min_pairs and agree / total >= min_rate
+        if not ok:
+            for r in races:
+                r[key] = [None] * len(r["ids"])
+    return races
 
 
 def _mins(hhmm):

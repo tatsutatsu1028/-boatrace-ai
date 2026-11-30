@@ -30,7 +30,10 @@ def run(date, out_dir, log=print):
     for jcd, f in fetched.items():
         if not f["pdfs"]:
             continue
-        races = pdf_generic.read_venue(f["pdfs"], known, log=log)
+        mh, bh = pdf_generic.equipment_hist(b, jcd)
+        races = pdf_generic.read_venue(f["pdfs"], known, log=log, motor_hist=mh, boat_hist=bh)
+        log(f"{jcd} {f['venue']}: モーター {'読めた' if any(m for r in races for m in (r.get('motors') or [])) else '空'}"
+            f"・ボート {'読めた' if any(m for r in races for m in (r.get('boats') or [])) else '空'}")
         (out / f"races_{jcd}.json").write_text(json.dumps(races, ensure_ascii=False), encoding="utf-8")
         log(f"{jcd} {f['venue']}: {len(races)}レース読めた")
         if not races:
