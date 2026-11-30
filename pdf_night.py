@@ -16,7 +16,18 @@ from pathlib import Path
 import pandas as pd
 
 
-def run(date, out_dir, log=print):
+def _sha(paths):
+    import hashlib
+
+    h = hashlib.sha256()
+    for p in sorted(paths):
+        h.update(Path(p).read_bytes())
+    return h.hexdigest()
+
+
+def run(date, out_dir, log=print, prev_dir=None, meta=None):
+    """prev_dir: 前に読んだ結果（夜の回）。PDFの中身が同じ会場は、読み取り（OCR）をやり直さずに使う。
+    meta: {jcd: {"grade", "day_no", "final_day"}}（開催画面のスクショから。PDFの文字より優先）"""
     import history_store as store
     import pdf_fetch_day
     import pdf_generic
@@ -31,15 +42,25 @@ def run(date, out_dir, log=print):
         if not f["pdfs"]:
             continue
         mh, bh = pdf_generic.equipment_hist(b, jcd)
-        races = pdf_generic.read_venue(f["pdfs"], known, log=log, motor_hist=mh, boat_hist=bh)
+        sha = _sha(f["pdfs"])
+        prev = Path(prev_dir) / f"races_{jcd}.json" if prev_dir else None
+        prev_sha = Path(prev_dir) / f"races_{jcd}.sha" if prev_dir else None
+        if prev and prev.exists() and prev_sha.exists() and prev_sha.read_text().strip() == sha:
+            races = json.loads(prev.read_text(encoding="utf-8"))
+            log(f"{jcd} {f['venue']}: PDFが前の回と同じなので読み取りを使い回す")
+        else:
+            races = pdf_generic.read_venue(f["pdfs"], known, log=log, motor_hist=mh, boat_hist=bh)
+        (out / f"races_{jcd}.sha").write_text(sha)
         log(f"{jcd} {f['venue']}: モーター {'読めた' if any(m for r in races for m in (r.get('motors') or [])) else '空'}"
             f"・ボート {'読めた' if any(m for r in races for m in (r.get('boats') or [])) else '空'}")
         (out / f"races_{jcd}.json").write_text(json.dumps(races, ensure_ascii=False), encoding="utf-8")
         log(f"{jcd} {f['venue']}: {len(races)}レース読めた")
         if not races:
             continue
-        venues.append({"jcd": jcd, "venue": f["venue"], "grade": f.get("grade", "一般"),
-                       "day_no": f.get("day_no", 1), "final_day": bool(f.get("final_day")),
+        m = (meta or {}).get(jcd, {})
+        venues.append({"jcd": jcd, "venue": f["venue"], "grade": m.get("grade", f.get("grade", "一般")),
+                       "day_no": m.get("day_no", f.get("day_no", 1)),
+                       "final_day": bool(m.get("final_day", f.get("final_day"))),
                        "pdfs": f["pdfs"], "races_json": str(out / f"races_{jcd}.json")})
     cfg = {"date": date, "venues": venues}
     (out / "venues.json").write_text(json.dumps(cfg, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -69,4 +90,6 @@ def picks_markdown(c, date):
 
 
 if __name__ == "__main__":
-    run(sys.argv[1], sys.argv[2])
+    # python pdf_night.py DATE OUT_DIR [PREV_DIR] [META_JSON]
+    run(sys.argv[1], sys.argv[2], prev_dir=sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] != "-" else None,
+        meta=json.loads(Path(sys.argv[4]).read_text(encoding="utf-8")) if len(sys.argv) > 4 else None)
