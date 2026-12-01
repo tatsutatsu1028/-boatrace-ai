@@ -2,30 +2,37 @@ name: Check Official Download
 
 # 公式の配布データ（競走成績K・番組表B のファイル、www1.mbrace.or.jp）が GitHub Actions から取れるかを確かめる。
 # 2026-11-18 から公式サイト（boatrace.jp）の画面は Python からの取得を断っているため、配布ファイルも同じかを見る。
-# 手動でだけ動かす。ファイルを1つだけ取り、取れたかどうか（状態コード・大きさ）を表示する。
+# 手動でだけ動かす。成績（K）か番組表（B）のファイルを1つだけ取り、取れたかどうか（状態コード・大きさ）を表示する。
 # 断られても取り直さない。
 
 on:
   workflow_dispatch:
     inputs:
       date:
-        description: "取る日（YYYYMMDD）。成績Kのファイルを1つだけ取る"
+        description: "取る日（YYYYMMDD）。ファイルを1つだけ取る"
         required: true
         default: "20261130"
+      kind:
+        description: "K（競走成績）か B（番組表）"
+        required: true
+        default: "K"
 
 jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - name: Download one K file
+      - name: Download one file
         env:
           D: ${{ inputs.date }}
+          KIND: ${{ inputs.kind }}
         run: |
           pip install --quiet requests
           python - <<'PY'
           import os, requests
           d = os.environ["D"]
-          url = f"https://www1.mbrace.or.jp/od2/K/{d[:6]}/k{d[2:]}.lzh"
+          kind = os.environ.get("KIND", "K").upper()
+          assert kind in ("K", "B")
+          url = f"https://www1.mbrace.or.jp/od2/{kind}/{d[:6]}/{kind.lower()}{d[2:]}.lzh"
           ua = {"User-Agent": "Mozilla/5.0 (compatible; BoatraceAIMobile/2.5; personal-analysis-tool; history-collector)"}
           r = requests.get(url, headers=ua, timeout=60)
           print("URL:", url)
