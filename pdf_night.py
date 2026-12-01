@@ -58,7 +58,10 @@ def run(date, out_dir, log=print, prev_dir=None, meta=None):
             f"・ボート {'読めた' if any(m for r in races for m in (r.get('boats') or [])) else '空'}")
         (out / f"races_{jcd}.json").write_text(json.dumps(races, ensure_ascii=False), encoding="utf-8")
         log(f"{jcd} {f['venue']}: {len(races)}レース読めた")
-        if not races:
+        if len(races) < 6:
+            # 読めたレースが少ないと、締切の間隔からレース番号を正しく付けられない（間違った番号で通知しないよう使わない）
+            if races:
+                log(f"{jcd} {f['venue']}: 読めたのが {len(races)}レースだけなので使わない（レース番号が決められない）")
             continue
         m = (meta or {}).get(jcd, {})
         venues.append({"jcd": jcd, "venue": f["venue"], "grade": m.get("grade", f.get("grade", "一般")),
