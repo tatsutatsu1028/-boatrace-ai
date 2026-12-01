@@ -80,13 +80,14 @@ def picks_markdown(c, date):
     for r in c.sort_values("hit_probability", ascending=False).head(10).sort_values("deadline").itertuples():
         lines.append(f"| {r.deadline} | {r.venue}{r.race_no}R | {r.favorite_lane} {r.favorite_name} | "
                      f"{r.favorite_prob:.0%} | {r.hit_probability:.0%} | {' '.join(str(r.tickets).split()[:5])} |")
-    lines += ["", "## 万舟チャンス（頭だけ・締切順）", "",
-              "| 締切 | レース | 万舟の確率 | 頭1 / 頭2（1着の確率） | 外した本命 |", "|---|---|---|---|---|"]
+    lines += ["", "## 万舟チャンス（頭本命・締切順）", "",
+              "| 締切 | レース | 万舟の確率 | 頭本命（1着の確率） | 外した本命 |", "|---|---|---|---|---|"]
     for r in c.sort_values("manshu_prob", ascending=False).head(10).sort_values("deadline").itertuples():
         pf = dict(x.split(":") for x in str(r.p_first).split())
         fav = str(int(r.favorite_lane))  # 1着確率が同じくらいの艇があっても、予想の本命と同じ艇を出す
+        # 頭本命（1着確率が2番目の艇）だけ。通知（notify_due_races）と同じ
         heads = " / ".join(f"{h} {n}（{float(pf[h]):.0%}）"
-                           for h, n in zip(str(r.heads).split(), str(r.head_names).split()))
+                           for h, n in list(zip(str(r.heads).split(), str(r.head_names).split()))[:1])
         lines.append(f"| {r.deadline} | {r.venue}{r.race_no}R | {r.manshu_prob:.0%} | {heads} | "
                      f"{fav}（{float(pf[fav]):.0%}） |")
     return "\n".join(lines) + "\n"
