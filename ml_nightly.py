@@ -76,7 +76,8 @@ def _k_with_recent(start, as_of):
                     extra.append(boats.astype(str))
                     print(f"[ML] K {d}: 公式から補う", flush=True)
             except Exception as e:  # noqa: BLE001
-                print(f"[ML] K {d}: 取得失敗 {type(e).__name__}", flush=True)
+                code = getattr(getattr(e, "response", None), "status_code", "")
+                print(f"[ML] K {d}: 取得失敗 {type(e).__name__} {code}", flush=True)
         day += pd.Timedelta(days=1)
     if extra:
         k = pd.concat([k] + extra, ignore_index=True)
