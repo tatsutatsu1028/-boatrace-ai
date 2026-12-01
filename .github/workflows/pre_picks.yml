@@ -67,6 +67,9 @@ jobs:
           SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           BOATRACE_DATA_DIR: ${{ github.workspace }}/_data
           GITHUB_TOKEN: ${{ github.token }}
+          # 2026-11-18〜 公式サイトの画面（出走表ページ・オッズ）が Python からの取得を断っているため読まない。
+          # 番組表・競走成績は公式の配布ファイルから取る（取れる）。公式サイトに通るようになったら on に戻す
+          OFFICIAL_PAGES: "off"
         run: |
           ARGS="${{ inputs.task || 'run' }}"
           if [ -n "${{ inputs.date }}" ]; then ARGS="$ARGS --date ${{ inputs.date }}"; fi

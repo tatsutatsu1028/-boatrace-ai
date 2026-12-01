@@ -65,6 +65,8 @@ jobs:
         if: inputs.task != 'legacy'
         env:
           BOATRACE_DATA_DIR: ${{ github.workspace }}/_data
+          # 手元の成績が 11/16 で止まっている間は、足りない日を公式の配布ファイルから最大30日分補う
+          K_RECENT_DAYS: "30"
         run: |
           ARGS="${{ inputs.task }}"
           if [ -n "${{ inputs.as_of }}" ]; then ARGS="$ARGS --as-of ${{ inputs.as_of }}"; fi
