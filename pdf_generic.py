@@ -1,0 +1,243 @@
+"""
+会場ごとに作りの違う出走表PDFから、「何Rの何号艇が誰か（登録番号）」と締切時刻だけを読み取る（共通の読み方）。
+
+どの会場のPDFにも載っている登録番号を手がかりにする:
+  1) 手元の過去データにある登録番号（4桁）の語の位置を集める
+  2) 同じ列（x がほぼ同じ）で縦に並ぶ番号を、行の間隔で区切り、ちょうど6人のまとまりを1レースとみなす
+     （上から1号艇〜6号艇。表紙の選手一覧などの長い並びは6人ではないので捨てる）
+  3) まとまりのすぐ上にある締切時刻（HH:MM）を拾い、締切の早い順にレース番号を付ける
+選手の成績は PDF からは読まず、手元の過去データの最新の値を使う（pdf_predict_generic.py）。
+"""
+from __future__ import annotations
+
+import re
+import statistics
+import unicodedata
+
+TIME_RE = re.compile(r"^(\d{1,2}):(\d{2})$")
+
+
+def _z2h(s):
+    return unicodedata.normalize("NFKC", str(s))
+
+
+def _times(ws):
+    out = []
+    for w in ws:
+        t = _z2h(w["text"]).replace("：", ":")
+        m = TIME_RE.match(t)
+        if m and 7 <= int(m.group(1)) <= 21:
+            out.append((w, f"{int(m.group(1)):02d}:{m.group(2)}"))
+    return out
+
+
+def ocr_words(pdf_path, page_no, dpi=300):
+    """文字の入っていない（画像だけ・文字化けの）ページを画像にして OCR し、語の位置を pt 単位で返す。"""
+    import subprocess
+    import tempfile
+    from pathlib import Path
+
+    import pytesseract
+    from PIL import Image
+
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td) / "p"
+        subprocess.run(["pdftoppm", "-r", str(dpi), "-png", "-f", str(page_no + 1), "-l", str(page_no + 1),
+                        str(pdf_path), str(base)], check=True, capture_output=True)
+        img = sorted(Path(td).glob("p*.png"))[0]
+        d = pytesseract.image_to_data(Image.open(img), lang="jpn", config="--psm 11",
+                                      output_type=pytesseract.Output.DICT)
+    k = 72.0 / dpi
+    return [{"text": t.strip(), "x0": d["left"][i] * k, "top": d["top"][i] * k}
+            for i, t in enumerate(d["text"]) if t and t.strip()]
+
+
+def _num_tokens(ws, top, x, pitch):  # noqa: D401
+    """1艇の行（登録番号の行の上下約半行）で、登録番号より右にある整数と 10〜100 の小数。"""
+    band = [w for w in ws if top - 0.45 * pitch <= w["top"] <= top + 0.6 * pitch and w["x0"] > x + 10]
+    ints, decs = [], []
+    for w in band:
+        t = _z2h(w["text"]).strip()
+        if re.fullmatch(r"\d{1,2}", t) and 1 <= int(t) <= 99:
+            ints.append((w["x0"], int(t)))
+        elif re.fullmatch(r"\d{1,2}\.\d{1,2}", t) and 10 <= float(t) < 100:
+            decs.append((w["x0"], float(t)))
+    return ints, decs
+
+
+def _column(rows, hist, exclude=None, tol=0.6):  # exclude: 使わない列 (番号の位置, 2連率の位置)
+    """過去の値とほぼ一致する（差 tol 以内）(番号, 2連率) の組から、番号と2連率の列の位置（登録番号からの右への距離）を決める。
+    ページの中ではどの艇も同じ列にあるので、一致した組の位置の最頻値を使う。見つからなければ None。"""
+    from collections import Counter
+
+    votes = Counter()
+    for r in rows:
+        for dxi, n in r["ints"]:
+            if n not in hist or (exclude is not None and abs(dxi - exclude[0]) < 6):
+                continue
+            for dxd, v in r["decs"]:
+                if exclude is not None and abs(dxd - exclude[1]) < 6:
+                    continue
+                if 0 < dxd - dxi < 60 and abs(hist[n] - v) <= tol:
+                    votes[(round(dxi / 4), round(dxd / 4))] += 1
+    if not votes:
+        return None
+    (ci, cd), n = votes.most_common(1)[0]
+    return (ci * 4, cd * 4) if n >= 3 else None
+
+
+def _pick(tokens, at, tol=6):
+    near = [(abs(dx - at), val) for dx, val in tokens if abs(dx - at) <= tol]
+    return min(near)[1] if near else None
+
+
+def fill_equipment(blocks, motor_hist, boat_hist):
+    """ページ内の各レースの各艇に、モーター・ボートの番号と2連率を入れる（列が決まらなければ空）。"""
+    rows = [r for b in blocks for r in b.get("rows", [])]
+    mc = _column(rows, motor_hist)
+    bc = _column(rows, boat_hist, exclude=mc)
+    if mc and bc and bc[0] < mc[0]:  # ボートの欄はモーターの右（どの会場の出走表も同じ）
+        bc = None
+    for b in blocks:
+        b["motors"], b["boats"] = [], []
+        for r in b.get("rows", []):
+            for col, key in ((mc, "motors"), (bc, "boats")):
+                if col is None:
+                    b[key].append(None)
+                    continue
+                n = _pick(r["ints"], col[0])
+                v = _pick(r["decs"], col[1])
+                b[key].append([n, v] if n is not None else None)
+        b.pop("rows", None)
+
+
+def page_blocks(page, known_ids, ws=None):
+    if ws is None:
+        ws = page.extract_words(extra_attrs=["size"])  # 文字の大きさが違う語をくっつけない
+    # 手元に無い登録番号（新人など）も拾い、あとで「6人中4人以上が既知」のまとまりだけ使う
+    ids = [w for w in ws if re.fullmatch(r"\d{4}", w["text"]) and 2000 < int(w["text"]) < 6000]
+    times = _times(ws)
+    # 列ごと（x0 が 12pt 以内）にまとめる
+    cols = []
+    for w in sorted(ids, key=lambda w: w["x0"]):
+        for c in cols:
+            if abs(c[0]["x0"] - w["x0"]) < 12:
+                c.append(w)
+                break
+        else:
+            cols.append([w])
+    blocks = []
+    for c in cols:
+        c = sorted(c, key=lambda w: w["top"])
+        if len(c) < 6:
+            continue
+        gaps = [b["top"] - a["top"] for a, b in zip(c, c[1:])]
+        pitch = statistics.median(gaps)
+        runs, cur = [], [c[0]]
+        for g, w in zip(gaps, c[1:]):
+            if g < 1.6 * pitch and g > 0.5 * pitch:
+                cur.append(w)
+            else:
+                runs.append(cur)
+                cur = [w]
+        runs.append(cur)
+        # 表の下の別の一覧などで7〜8個つながったときは、先頭の6人だけを1レースとして扱う
+        runs = [r[:6] for r in runs if 6 <= len(r) <= 8]
+        for r in runs:
+            if sum(w["text"] in known_ids for w in r) < 4:
+                continue
+            top, x = r[0]["top"], r[0]["x0"]
+            # まとまりの上（1.5行〜6行ぶん上まで）で、横に近い締切時刻
+            cand = [(top - w["top"], abs(w["x0"] - x), t) for w, t in times
+                    if 0 < top - w["top"] < pitch * 6 and abs(w["x0"] - x) < 360]
+            if not cand:
+                continue
+            cand.sort(key=lambda c: (c[0] // pitch, c[1]))
+            rows = []
+            for w in r:
+                ints, decs = _num_tokens(ws, w["top"], w["x0"], pitch)
+                rows.append({"ints": [(xi - w["x0"], n) for xi, n in ints],
+                             "decs": [(xd - w["x0"], v) for xd, v in decs]})
+            blocks.append({"deadline": cand[0][2], "ids": [w["text"] for w in r], "top": top, "x": x,
+                           "rows": rows})
+    return blocks
+
+
+def read_venue(paths, known_ids, ocr=True, log=print, motor_hist=None, boat_hist=None):
+    """1会場の出走表PDF（複数可）→ [{"race_no", "deadline", "ids"}]（締切順に1R〜）。
+    文字として読めない（画像だけ・文字化けの）ページは OCR で読む。"""
+    import pdfplumber
+
+    blocks = []
+    for p in paths:
+        with pdfplumber.open(p) as pdf:
+            for i, page in enumerate(pdf.pages):
+                got = page_blocks(page, known_ids)
+                if not got and ocr:
+                    got = page_blocks(page, known_ids, ws=ocr_words(p, i))
+                    if got and log:
+                        log(f"[PDF] OCR で読んだ: {p} {i + 1}ページ {len(got)}レース")
+                fill_equipment(got, motor_hist or {}, boat_hist or {})
+                blocks += got
+    seen, uniq = set(), []
+    for b in sorted(blocks, key=lambda b: b["deadline"]):
+        key = (b["deadline"], tuple(b["ids"]))
+        if key in seen:
+            continue
+        seen.add(key)
+        uniq.append(b)
+    races = number_races([{"deadline": b["deadline"], "ids": b["ids"], "motors": b.get("motors"),
+                           "boats": b.get("boats")} for b in uniq])
+    return check_equipment(races)
+
+
+def equipment_hist(b_hist, jcd):
+    """手元の番組表から、その会場の (モーター番号→2連率, ボート番号→2連率)（最新の値）。"""
+    import pandas as pd
+
+    x = b_hist[b_hist["jcd"].astype(str).str.zfill(2) == str(jcd).zfill(2)].sort_values("race_date")
+    out = []
+    for no, v in (("motor_no", "motor_2ren"), ("boat_no", "boat_2ren")):
+        y = x.drop_duplicates(no, keep="last")
+        y = y[pd.to_numeric(y[v], errors="coerce").notna() & y[no].astype(str).str.strip().ne("")]
+        out.append({int(float(n)): float(val) for n, val in zip(y[no], y[v])})
+    return out[0], out[1]
+
+
+def check_equipment(races, min_pairs=5, min_rate=0.9):
+    """同じ日に2回走る選手は同じモーター・ボートに乗る。読んだ番号がそろわない会場は、読み違いとみなして空にする。"""
+    for key in ("motors", "boats"):
+        seen, agree, total = {}, 0, 0
+        for r in races:
+            for rid, eq in zip(r["ids"], r.get(key) or [None] * 6):
+                n = eq[0] if eq else None
+                if rid in seen and (n is not None or seen[rid] is not None):
+                    total += 1
+                    agree += seen[rid] == n
+                seen[rid] = n
+        ok = total >= min_pairs and agree / total >= min_rate
+        if not ok:
+            for r in races:
+                r[key] = [None] * len(r["ids"])
+    return races
+
+
+def _mins(hhmm):
+    h, m = hhmm.split(":")
+    return int(h) * 60 + int(m)
+
+
+def number_races(races):
+    """締切順のレースにレース番号を付ける。読めなかったレースがあっても番号がずれないよう、
+    締切の間隔が普段（中央値）の約2倍以上あいたところは、その分だけ番号を飛ばす。"""
+    if not races:
+        return []
+    ts = [_mins(r["deadline"]) for r in races]
+    gaps = [b - a for a, b in zip(ts, ts[1:])]
+    med = statistics.median(gaps) if gaps else 30
+    no = 1
+    out = [{**races[0], "race_no": 1}]
+    for g, r in zip(gaps, races[1:]):
+        no += max(1, round(g / med)) if med > 0 else 1
+        out.append({**r, "race_no": no})
+    return out
