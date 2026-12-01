@@ -54,6 +54,38 @@ FETCH_WORKERS = 3
 # 展示後に「評価が大きく変わった」とみなす的中確率の下がり幅（Supabase のトリガーと同じ値）
 FLAG_HIT_DROP = 0.10
 VOID_COMBOS = ("特払い", "不成立", "返還")
+# 公式サイトの画面（出走表ページ・オッズ）を読むか。2026-11-18 から公式サイトが Python からの取得を断っているため、
+# OFFICIAL_PAGES=off のときは読まない（番組表・競走成績の配布ファイルは読む）。出走表ページの値は手元の過去の値で補う
+OFFICIAL_PAGES = os.environ.get("OFFICIAL_PAGES", "on").strip().lower() not in ("off", "0", "false", "no")
+
+
+def racelists_from_history(programs, date):
+    """出走表ページを読まないとき: 各選手の最新の出走表ページの値（平均ST・F/L・全国3連率、当地3連率はその会場の最新）で補う。
+    グレード・最終日・モーター/ボートの3連率は分からないので空。"""
+    import history_store as store
+
+    from ml_pre import RACELIST_COLS
+
+    start = (pd.Timestamp(date) - pd.Timedelta(days=200)).strftime("%Y%m%d")
+    pages = store.read_kind("pages", start)
+    pages["racer_id"] = pages["racer_id"].astype(str).str.replace(r"\.0$", "", regex=True).str.strip()
+    pages["jcd"] = pages["jcd"].astype(str).str.zfill(2)
+    pages = pages[pages["race_date"].astype(str) < str(date)].sort_values("race_date")
+    last = pages.drop_duplicates("racer_id", keep="last").set_index("racer_id")
+    last_local = pages.drop_duplicates(["racer_id", "jcd"], keep="last").set_index(["racer_id", "jcd"])
+    rows = []
+    for r in programs[["race_key", "lane", "racer_id", "jcd"]].itertuples():
+        rid, jcd = str(r.racer_id), str(r.jcd).zfill(2)
+        row = {"race_key": r.race_key, "lane": r.lane}
+        for c in RACELIST_COLS:
+            row[c] = np.nan
+        if rid in last.index:
+            for c in ("avg_st", "f_count", "l_count", "national_3ren"):
+                row[c] = pd.to_numeric(last.at[rid, c], errors="coerce")
+        if (rid, jcd) in last_local.index:
+            row["local_3ren"] = pd.to_numeric(last_local.at[(rid, jcd), "local_3ren"], errors="coerce")
+        rows.append(row)
+    return pd.DataFrame(rows)
 
 
 def log(*a):
@@ -335,10 +367,15 @@ def _code_sha():
 def run_picks(date=None, force=False):
     date = date or _today()
     iso = f"{date[:4]}-{date[4:6]}-{date[6:]}"
-    have = _sb("GET", f"pre_exhibition_picks?race_date=eq.{iso}&select=race_key").json() or []
+    have_all = _sb("GET", f"pre_exhibition_picks?race_date=eq.{iso}&select=race_key,model_version").json() or []
+    # 出走表PDFから作った予想（model_version が pdf- で始まる。公式サイトに断られていた間の代わり）は置き換える
+    have = [r for r in have_all if not str(r.get("model_version") or "").startswith("pdf-")]
     if have and not force:
         log(f"{date}: 選定済み（{len(have)}レース）。選び直すときは --force")
         return
+    if have_all and not have:
+        log(f"{date}: PDF版の予想（{len(have_all)}レース）を置き換える")
+        have = have_all
     t0 = time.time()
     day = _predict_today(date, t0)
     if day is None:
@@ -379,8 +416,12 @@ def _predict_today(date, t0):
     keys = programs.drop_duplicates("race_key")
     if now is not None:
         keys = keys[[_deadline_ok(date, dl, now) for dl in keys["deadline"]]]
-    racelists, failed = fetch_racelists(list(keys["race_key"]))
-    log(f"{date}: 出走表 {len(keys) - len(failed)}/{len(keys)}レース {time.time() - t0:.0f}秒")
+    if OFFICIAL_PAGES:
+        racelists, failed = fetch_racelists(list(keys["race_key"]))
+        log(f"{date}: 出走表 {len(keys) - len(failed)}/{len(keys)}レース {time.time() - t0:.0f}秒")
+    else:
+        racelists, failed = racelists_from_history(programs[programs["race_key"].isin(keys["race_key"])], date), []
+        log(f"{date}: 公式サイトの出走表ページは読まない（OFFICIAL_PAGES=off）。過去の値で補った {len(keys)}レース")
     # 出走表が取れなかったレースも番組表だけで予想する（学習にも出走表の無いレースが入っている）
     cands, version, state_as_of = predict_day(date, runtime, programs, racelists, now=datetime.now(JST) if now else None)
     if cands.empty:
@@ -495,6 +536,11 @@ def add_morning_aim(rows, fetch=None):
         for k in AIM_COLS:
             r.setdefault(k, None)
         now = datetime.now(JST).isoformat(timespec="seconds")
+        if not OFFICIAL_PAGES and fetch is None:
+            why = "公式サイトのオッズが取れないため（頭2艇だけ）"
+            r["aim_tried_at"], r["aim_error"] = now, why
+            reasons[why] = reasons.get(why, 0) + 1
+            continue
         tickets, why = make_aim(r.get("tri_probs"), r["race_key"], fetch,
                                 first=manshu.first_from_p_first(r.get("p_first")))
         r["aim_tried_at"] = now

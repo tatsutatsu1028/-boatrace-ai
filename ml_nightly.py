@@ -23,6 +23,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import gzip
 import json
 import pickle
@@ -61,7 +62,8 @@ def _k_with_recent(start, as_of):
     k = mf.store.read_kind("k_results", start)
     have = set(k["race_date"].astype(str))
     extra = []
-    day = pd.Timestamp(as_of) - pd.Timedelta(days=10)
+    # 手元の成績が古いとき（2026-11 に過去データ集めを止めた後など）は K_RECENT_DAYS 日まで公式の配布ファイルから補う
+    day = pd.Timestamp(as_of) - pd.Timedelta(days=int(os.environ.get("K_RECENT_DAYS", "10")))
     while day < pd.Timestamp(as_of):
         d = _ymd(day)
         if d not in have:
