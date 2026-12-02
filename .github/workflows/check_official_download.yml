@@ -16,11 +16,21 @@ on:
         description: "K（競走成績）か B（番組表）"
         required: true
         default: "K"
+      python:
+        description: "使う Python（空なら GitHub のサーバーに入っているもの。例: 3.11）"
+        required: false
+        default: ""
 
 jobs:
   check:
     runs-on: ubuntu-latest
     steps:
+      - name: Set up Python
+        if: inputs.python != ''
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ inputs.python }}
+
       - name: Download one file
         env:
           D: ${{ inputs.date }}
@@ -40,4 +50,12 @@ jobs:
           print("BYTES:", len(r.content))
           print("CONTENT-TYPE:", r.headers.get("content-type"))
           print("LZH:", r.content[2:7] == b"-lh5-" if len(r.content) > 7 else False)
+          import sys, ssl
+          print("PYTHON:", sys.version.split()[0], "OPENSSL:", ssl.OPENSSL_VERSION, "REQUESTS:", requests.__version__)
+          if r.status_code != 200:
+              # 断られた理由を見るため、返事の見出しと本文の先頭を出す（取り直しはしない）
+              for k in ("server", "content-type", "x-akamai-transformed", "akamai-grn", "set-cookie", "x-cache"):
+                  if k in r.headers:
+                      print("HEADER", k + ":", r.headers[k][:120])
+              print("BODY:", r.content[:600].decode("utf-8", "replace").replace("\n", " "))
           PY
