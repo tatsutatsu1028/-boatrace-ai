@@ -22,12 +22,12 @@ def _tk(js):
     return [{**t, "prob": round(float(t["prob"]), 4)} for t in json.loads(js) if int(t.get("stake", 0)) > 0]
 
 
-def _rows(c, date, after=None):
+def _rows(c, date, after=None, pick_count=PICK_COUNT, manshu_count=MANSHU_COUNT):
     iso = f"{date[:4]}-{date[4:6]}-{date[6:]}"
     if after:
         c = c[c["deadline"].astype(str) > after]
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    picks = c.sort_values(["hit_probability", "deadline"], ascending=[False, True]).head(PICK_COUNT)
+    picks = c.sort_values(["hit_probability", "deadline"], ascending=[False, True]).head(pick_count)
     pre = [{"race_key": r.race_key, "race_date": iso, "jcd": str(r.jcd).zfill(2), "venue": r.venue,
             "race_no": int(r.race_no), "deadline": str(r.deadline), "pick_rank": i,
             "model_version": r.model_version, "hit_probability": round(float(r.hit_probability), 6),
@@ -35,7 +35,7 @@ def _rows(c, date, after=None):
             "favorite_prob": round(float(r.favorite_prob), 6), "p_first": [round(x, 5) for x in json.loads(r.p_first_list)],
             "tickets": _tk(r.tickets_json), "picked_at": now}
            for i, r in enumerate(picks.itertuples(), start=1)]
-    ms = c[c["manshu_prob"].notna()].sort_values(["manshu_prob", "deadline"], ascending=[False, True]).head(MANSHU_COUNT)
+    ms = c[c["manshu_prob"].notna()].sort_values(["manshu_prob", "deadline"], ascending=[False, True]).head(manshu_count)
     man = []
     for i, r in enumerate(ms.itertuples(), start=1):
         pf = json.loads(r.p_first_list)

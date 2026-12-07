@@ -1,0 +1,75 @@
+name: PDF Predict
+
+# アプリの「📄 出走表から予想」で送った出走表（PDF・写真・手で打ったレース）から、朝の予想を出す
+# （pdf_upload_predict.py）。アプリが Supabase の pdf_request_create() で依頼を記録し、そこからこのワークフローを
+# 起動する（supabase/migrations/20261208000000_pdf_requests.sql）。公式サイトにはアクセスしない。
+#
+# 実行記録は誰でも見られるので、入力は依頼の id だけ（会場・選手・ファイルは Supabase から読む）。
+
+on:
+  workflow_dispatch:
+    inputs:
+      request_id:
+        description: "pdf_requests.id（アプリからの起動）"
+        required: true
+
+jobs:
+  predict:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # 学習済みモデル・集計表と、選手の最新の成績（番組表・出走表）・当地の成績
+      - name: Checkout data (private)
+        uses: actions/checkout@v4
+        with:
+          repository: tatsutatsu1028/-boatrace-ai-data
+          token: ${{ secrets.DATA_REPO_TOKEN }}
+          path: _data
+          sparse-checkout: |
+            models
+            data/history/b_programs
+            data/history/pages
+            data/history/k_results
+          sparse-checkout-cone-mode: true
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install OCR
+        run: sudo apt-get update -q && sudo apt-get install -y -q tesseract-ocr tesseract-ocr-jpn poppler-utils
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt pdfplumber
+
+      - name: Predict
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          BOATRACE_DATA_DIR: ${{ github.workspace }}/_data
+          REQUEST_ID: ${{ inputs.request_id }}
+        run: python pdf_upload_predict.py --request-id "$REQUEST_ID"
+
+      # 準備で失敗したときも依頼を失敗にして、アプリが待ち続けないようにする（ファイルも消す）
+      - name: Mark request failed
+        if: failure()
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          REQUEST_ID: ${{ inputs.request_id }}
+        run: |
+          if [[ "$REQUEST_ID" =~ ^[0-9a-f-]{36}$ ]]; then
+            curl -sS -o /dev/null -w "%{http_code}\n" -X PATCH \
+              "$SUPABASE_URL/rest/v1/pdf_requests?id=eq.$REQUEST_ID&status=in.(queued,running)" \
+              -H "apikey: $SUPABASE_KEY" -H "Authorization: Bearer $SUPABASE_KEY" -H "Content-Type: application/json" \
+              -d '{"status":"error","finished_at":"now","files":null,"error":"Actions の実行に失敗しました（ワークフローのログを確認してください）"}'
+          fi
