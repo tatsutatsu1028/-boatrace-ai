@@ -17,6 +17,8 @@ from datetime import datetime, timedelta, timezone
 
 import requests
 
+import official_switch
+
 JST = timezone(timedelta(hours=9))
 UA = {
     "User-Agent": "Mozilla/5.0 (compatible; BoatraceAIMobile/2.5; personal-analysis-tool; history-collector)"
@@ -69,6 +71,7 @@ def _wait_turn():
 
 def get(url, timeout=30, binary=False):
     """1回だけ取得する（再試行は呼び出し側で判断）。"""
+    official_switch.check(url)
     _wait_turn()
     r = requests.get(url, headers=UA, timeout=timeout)
     if not binary:
@@ -78,6 +81,7 @@ def get(url, timeout=30, binary=False):
 
 def post(url, data, timeout=30, referer=None):
     """1回だけ POST する（get と同じ間隔の制限。ページ自身が POST で読み込むものだけに使う）。"""
+    official_switch.check(url)
     _wait_turn()
     headers = dict(UA)
     if referer:

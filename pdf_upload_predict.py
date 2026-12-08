@@ -180,6 +180,35 @@ def run(req, files, log=print):
     return json.loads(json.dumps(out, ensure_ascii=False, default=lambda v: None if pd.isna(v) else str(v)))
 
 
+def run_post(req, files):
+    """展示後の予想: 依頼の races（1レース）と exhibition（直前情報）。スクショがあれば空いている欄を埋める。"""
+    import pandas as pd
+
+    import pdf_generic
+    import pdf_post
+
+    t0 = time.time()
+    race = (req.get("races") or [None])[0]
+    if not race or len(race.get("ids") or []) != 6:
+        raise ValueError("レース（6人の登録番号）がありません")
+    exh = dict(req.get("exhibition") or {})
+    rows = exh.get("rows") or []
+    ocr = {}
+    for f in files:
+        if str(f).lower().endswith(pdf_generic.IMAGE_EXT):
+            ocr = pdf_post.ocr_exhibition(pdf_generic.image_words(f)) or ocr
+    if ocr:
+        rows = pdf_post.merge_ocr(rows, ocr)
+    exh["rows"] = rows
+    out = pdf_post.predict_post(req, race, exh)
+    out["rows"] = rows
+    out["ocr"] = bool(ocr)
+    out["seconds"] = round(time.time() - t0)
+    print(f"[PDF_UPLOAD] 展示後 {out['seconds']}秒 スクショ {'読めた' if ocr else 'なし/読めない'}", flush=True)
+    return json.loads(json.dumps({"post": out}, ensure_ascii=False,
+                                 default=lambda v: None if pd.isna(v) else str(v)))
+
+
 def _suffix(name):
     ext = Path(str(name)).suffix.lower()
     return ext if ext in (".pdf", ".png", ".jpg", ".jpeg", ".webp") else ".pdf"
@@ -199,9 +228,12 @@ def main_request(rid):
                 p.write_bytes(base64.b64decode(f["b64"]))
                 paths.append(str(p))
             print(f"[PDF_UPLOAD] {rid} ファイル {len(paths)}", flush=True)
-            # ログに会場や選手を出さないよう、読み取りのログは件数だけにする
-            result = run({k: v for k, v in req.items() if k != "files"}, paths,
-                         log=lambda m: print("[PDF_UPLOAD]", re.sub(r"/\S+", "", str(m))[:80], flush=True))
+            if req.get("exhibition"):
+                result = run_post({k: v for k, v in req.items() if k != "files"}, paths)
+            else:
+                # ログに会場や選手を出さないよう、読み取りのログは件数だけにする
+                result = run({k: v for k, v in req.items() if k != "files"}, paths,
+                             log=lambda m: print("[PDF_UPLOAD]", re.sub(r"/\S+", "", str(m))[:80], flush=True))
         patch(rid, {"status": "done", "finished_at": "now()", "result": result, "files": None})
         print(f"[PDF_UPLOAD] {rid} 完了", flush=True)
     except Exception as e:  # noqa: BLE001

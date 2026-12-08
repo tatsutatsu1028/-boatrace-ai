@@ -8,6 +8,8 @@ from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
 
 import requests
+
+import official_switch
 from bs4 import BeautifulSoup
 
 import claude_reader
@@ -206,6 +208,8 @@ def _fetch_deadline(race_date, jcd, rno):
         "https://www.boatrace.jp/owpc/pc/race/racelist"
         f"?hd={hd}&jcd={str(jcd).zfill(2)}&rno={int(rno)}"
     )
+    if not official_switch.enabled():
+        return None
 
     try:
         r = requests.get(

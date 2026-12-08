@@ -8,6 +8,8 @@ import unicodedata
 import numpy as np
 import pandas as pd
 import requests
+
+import official_switch
 from bs4 import BeautifulSoup, XMLParsedAsHTMLWarning
 from current_meet_fetcher import fetch_current_meet
 from course_stats_fetcher import fetch_course_stats_for_race, fetch_venue_course_profile
@@ -33,6 +35,7 @@ PREFS = (
 
 def _get(path, date_yyyymmdd, jcd, rno):
     url = f"{BASE}/{path}?hd={date_yyyymmdd}&jcd={str(jcd).zfill(2)}&rno={int(rno)}"
+    official_switch.check(url)
     r = requests.get(url, headers=UA, timeout=20)
     r.raise_for_status()
     r.encoding = r.apparent_encoding or "utf-8"
@@ -773,6 +776,7 @@ def fetch_venue_result_list(date_yyyymmdd, jcd):
     last_error = None
     for attempt in range(2):
         try:
+            official_switch.check(url)
             response = requests.get(url, headers=UA, timeout=15)
             response.raise_for_status()
             break
