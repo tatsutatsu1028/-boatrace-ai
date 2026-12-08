@@ -42,6 +42,8 @@ import pandas as pd
 import re
 
 import requests
+
+import official_switch
 from bs4 import BeautifulSoup
 
 from data_paths import data_path
@@ -73,6 +75,7 @@ def fetch_open_venues(date_yyyymmdd):
     全会場を試す（安全側に倒す）。
     """
     try:
+        official_switch.check(INDEX_URL)
         r = requests.get(
             f"{INDEX_URL}?hd={date_yyyymmdd}", headers=UA, timeout=20,
         )

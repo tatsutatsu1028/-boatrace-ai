@@ -9,6 +9,8 @@ from threading import Lock
 import numpy as np
 import pandas as pd
 import requests
+
+import official_switch
 from bs4 import BeautifulSoup
 
 
@@ -55,6 +57,7 @@ def _num(x):
 def _get_course_page(racer_id):
     url = f"{BASE}?toban={str(racer_id).strip()}"
 
+    official_switch.check(url)
     r = _session.get(
         url,
         timeout=15,
@@ -275,6 +278,7 @@ def _find_stadium_table(soup):
 def _fetch_venue_course_profile_uncached(jcd):
     url = f"{STADIUM_BASE}?jcd={str(jcd).zfill(2)}"
 
+    official_switch.check(url)
     r = _session.get(url, timeout=15)
     r.raise_for_status()
     r.encoding = r.apparent_encoding or "utf-8"

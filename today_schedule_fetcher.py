@@ -7,6 +7,8 @@ import warnings
 
 import pandas as pd
 import requests
+
+import official_switch
 from bs4 import BeautifulSoup, XMLParsedAsHTMLWarning
 
 from official_fetcher import VENUES as VENUES_LABEL
@@ -31,6 +33,7 @@ def _norm(x):
 
 def _get(date_yyyymmdd):
     url = f"{BASE}?hd={date_yyyymmdd}"
+    official_switch.check(url)
     r = requests.get(url, headers=UA, timeout=20)
     r.raise_for_status()
     r.encoding = r.apparent_encoding or "utf-8"
@@ -235,6 +238,7 @@ def fetch_venue_deadlines(date_yyyymmdd, jcd):
     )
 
     try:
+        official_switch.check(url)
         r = requests.get(url, headers=UA, timeout=20)
         r.raise_for_status()
         r.encoding = r.apparent_encoding or "utf-8"
