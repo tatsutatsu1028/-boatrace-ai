@@ -1062,6 +1062,7 @@ st.session_state.setdefault("race_context", None)
 _tab_labels = ["🎯 予想", "💴 本日の払戻", "🧠 学習データ", "⚙️ 設定", "📊 検証"]
 if IS_ADMIN:
     _tab_labels.append("🤖＋Claude予想")
+    _tab_labels.append("📄 出走表から予想")
 
 
 def _on_main_tab_change():
@@ -3479,3 +3480,10 @@ if IS_ADMIN:
         daily_review.render_daily(VENUES)
         st.divider()
         claude_tab.render_tab((st.session_state.get("result") or {}).get("context"))
+
+_perf.lap("タブ: 出走表から予想")
+if IS_ADMIN:
+    with _tabs[6]:
+        import pdf_upload_view
+
+        pdf_upload_view.render(VENUES)

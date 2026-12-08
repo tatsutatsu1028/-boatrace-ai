@@ -52,6 +52,22 @@ def ocr_words(pdf_path, page_no, dpi=300):
             for i, t in enumerate(d["text"]) if t and t.strip()]
 
 
+IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".heic")
+
+
+def image_words(path, scale=2):
+    """出走表の写真・スクショを OCR し、語の位置を返す（元の画像の画素単位）。
+    スマホのスクショは文字が小さいので、拡大してから読む。"""
+    import pytesseract
+    from PIL import Image, ImageOps
+
+    im = ImageOps.exif_transpose(Image.open(path)).convert("RGB")
+    im = im.resize((im.width * scale, im.height * scale), Image.LANCZOS)
+    d = pytesseract.image_to_data(im, lang="jpn", config="--psm 11", output_type=pytesseract.Output.DICT)
+    return [{"text": t.strip(), "x0": d["left"][i] / scale, "top": d["top"][i] / scale}
+            for i, t in enumerate(d["text"]) if t and t.strip()]
+
+
 def _num_tokens(ws, top, x, pitch):  # noqa: D401
     """1艇の行（登録番号の行の上下約半行）で、登録番号より右にある整数と 10〜100 の小数。"""
     band = [w for w in ws if top - 0.45 * pitch <= w["top"] <= top + 0.6 * pitch and w["x0"] > x + 10]
@@ -170,6 +186,13 @@ def read_venue(paths, known_ids, ocr=True, log=print, motor_hist=None, boat_hist
 
     blocks = []
     for p in paths:
+        if str(p).lower().endswith(IMAGE_EXT):
+            got = page_blocks(None, known_ids, ws=image_words(p))
+            if log:
+                log(f"[PDF] 写真を OCR で読んだ: {p} {len(got)}レース")
+            fill_equipment(got, motor_hist or {}, boat_hist or {})
+            blocks += got
+            continue
         with pdfplumber.open(p) as pdf:
             for i, page in enumerate(pdf.pages):
                 got = page_blocks(page, known_ids)
@@ -235,6 +258,10 @@ def number_races(races):
     ts = [_mins(r["deadline"]) for r in races]
     gaps = [b - a for a, b in zip(ts, ts[1:])]
     med = statistics.median(gaps) if gaps else 30
+    # 一部のレースしか読めず、読めたレースが1つおきなどのとき（間隔の中央値が普段の約30分より長い）は、
+    # 普段の間隔に直してから番号を飛ばす
+    if med > 40:
+        med = med / round(med / 28)
     no = 1
     out = [{**races[0], "race_no": 1}]
     for g, r in zip(gaps, races[1:]):
