@@ -1,5 +1,5 @@
 """
-「📄 出走表から予想」タブ（管理者だけ）: 会場サイトで見た出走表（PDF・写真）をアップロードすると、朝の予想を出す。
+「🌅 朝の予想」タブ: 会場サイトで見た出走表（PDF・写真）をアップロードすると、朝の予想を出す。
 
   1) 日付・会場・グレード・何日目を選び、出走表のPDF（または写真）を選ぶ。読めないレースは手で打てる
   2) 「予想する」で GitHub Actions に頼む（pdf_request_create → pdf_predict.yml → pdf_upload_predict.py）。
@@ -19,7 +19,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 import streamlit as st
 
-import remote_predict_view
+import sb_rpc
 
 JST = ZoneInfo("Asia/Tokyo")
 KEY = "pdf_upload"
@@ -29,7 +29,7 @@ MAX_MB = 18
 
 
 def _rpc(name, payload, timeout=30):
-    return remote_predict_view._rpc(name, payload, timeout=timeout)
+    return sb_rpc.rpc(name, payload, timeout=timeout)
 
 
 def _create(meta, files=None, extra=None, races=None):
@@ -120,7 +120,7 @@ def _pct(v):
         return ""
 
 
-def _result(p, venues):
+def _result(p, venues, is_admin=True):
     res, meta = p["result"], p["meta"]
     title = f"{meta['date'][4:6]}/{meta['date'][6:]} {meta['venue']}（{meta['grade']}・{meta['day_no']}日目）"
     st.markdown(f"#### {title}")
@@ -169,7 +169,7 @@ def _result(p, venues):
                     except Exception as e:  # noqa: BLE001
                         st.error(f"依頼できませんでした（{type(e).__name__}）")
 
-    if cands:
+    if cands and is_admin:
         st.markdown("##### 🔔 一覧に登録（締切7分前の通知）")
         st.caption("厳選（当たる確率の上位）と万舟チャンス（万舟の確率の上位）に書きます。ほかの会場の分と合わせて"
                    "その日の上位10レースまでです。締切を過ぎたレースは書きません。登録し直すとこの会場の分を入れ替えます。")
@@ -177,10 +177,10 @@ def _result(p, venues):
         if st.button("一覧に登録する", key=f"pdf_reg_{p['id']}", disabled=bool(done), type="primary"):
             try:
                 p["registered"] = _rpc("pdf_request_register", {"p_id": p["id"]})
-                for mod in ("pre_picks_view", "manshu_view"):
+                for mod in ("picks_list_view",):
                     try:
                         m = __import__(mod)
-                        for f in ("load_picks", "load_marks"):
+                        for f in ("load_lists",):
                             if hasattr(m, f):
                                 getattr(m, f).clear()
                     except Exception:  # noqa: BLE001
@@ -192,15 +192,16 @@ def _result(p, venues):
             st.success(str(done))
 
 
-def render(venues):
-    st.subheader("📄 出走表から予想")
+def render(venues=None, is_admin=True):
+    venues = venues or sb_rpc.VENUES
+    st.subheader("🌅 朝の予想（出走表から）")
     st.caption("会場サイトの出走表（PDF・写真）をアップロードすると、朝の予想（展示前モデル）を出します。"
                "公式サイトにはアクセスしません。")
     p = st.session_state.get(KEY)
     if p and p.get("error"):
         st.error(f"予想できませんでした: {p['error']}")
     if p and p.get("result") is not None:
-        _result(p, venues)
+        _result(p, venues, is_admin)
         if st.button("別の出走表を予想する"):
             st.session_state.pop(KEY, None)
             st.rerun()

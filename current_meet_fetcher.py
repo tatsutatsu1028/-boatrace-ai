@@ -5,6 +5,8 @@ import unicodedata
 import numpy as np
 import pandas as pd
 import requests
+
+import official_switch
 from bs4 import BeautifulSoup
 
 from course_baseline import get_course_baseline_finish
@@ -27,6 +29,7 @@ def _get(date_yyyymmdd, jcd, rno):
         f"{BASE}/racelist?"
         f"hd={date_yyyymmdd}&jcd={str(jcd).zfill(2)}&rno={int(rno)}"
     )
+    official_switch.check(url)
     r = requests.get(url, headers=UA, timeout=20)
     r.raise_for_status()
     r.encoding = r.apparent_encoding or "utf-8"
