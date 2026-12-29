@@ -129,11 +129,21 @@ def run(req, files, log=print):
     """req: pdf_requests の行（files を除く）。files: ローカルのパス。戻り値は result（JSON にできる dict）。"""
     import pandas as pd
 
+    import pdf_generic
     import pdf_predict_generic
     import pdf_supabase
 
     t0 = time.time()
+    req = dict(req)
     date, jcd = str(req["race_date"]), str(req["jcd"]).zfill(2)
+    note = []
+    det = pdf_generic.detect_venue(files) if files else None
+    if det and det[0] != jcd:
+        # 選んだ会場と出走表の会場が違うとき（選び忘れなど）は、出走表の会場で予想する
+        note.append(f"出走表は{det[1]}のものだったので、会場を{req.get('venue') or '選んだ会場'}から{det[1]}に直しました。")
+        jcd, req["jcd"], req["venue"] = det[0], det[0], det[1]
+    elif jcd == "00":
+        raise ValueError("出走表から会場を読めませんでした。会場を選んでください。")
     b_hist = load_history()
     names = (b_hist.sort_values("race_date").drop_duplicates("racer_id", keep="last")
              .set_index("racer_id")["racer_name"].astype(str).to_dict())
@@ -149,7 +159,8 @@ def run(req, files, log=print):
                       "names": [names.get(i, "") for i in r["ids"]],
                       "manual": bool(r.get("manual")),
                       "motor": any(r.get("motors") or []), "boat": any(r.get("boats") or [])} for r in races],
-           "warnings": warnings_for(races), "cands": [], "pre_rows": [], "man_rows": []}
+           "warnings": note + warnings_for(races), "cands": [], "pre_rows": [], "man_rows": [],
+           "jcd": jcd, "venue": req["venue"]}
     races = [r for r in races if len(r["ids"]) == 6]
     if not races:
         return out
@@ -234,12 +245,15 @@ def main_request(rid):
                 # ログに会場や選手を出さないよう、読み取りのログは件数だけにする
                 result = run({k: v for k, v in req.items() if k != "files"}, paths,
                              log=lambda m: print("[PDF_UPLOAD]", re.sub(r"/\S+", "", str(m))[:80], flush=True))
-        patch(rid, {"status": "done", "finished_at": "now()", "result": result, "files": None})
+        done = {"status": "done", "finished_at": "now()", "result": result, "files": None}
+        if result.get("jcd") and result["jcd"] != req["jcd"]:  # 出走表の会場に直したとき（一覧への登録もこの会場で）
+            done.update(jcd=result["jcd"], venue=result["venue"])
+        patch(rid, done)
         print(f"[PDF_UPLOAD] {rid} 完了", flush=True)
     except Exception as e:  # noqa: BLE001
         traceback.print_exc()
         patch(rid, {"status": "error", "finished_at": "now()", "files": None,
-                    "error": f"予想できませんでした（{type(e).__name__}）"})
+                    "error": str(e) if isinstance(e, ValueError) else f"予想できませんでした（{type(e).__name__}）"})
         raise
 
 

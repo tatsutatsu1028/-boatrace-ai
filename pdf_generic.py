@@ -16,17 +16,58 @@ import unicodedata
 
 TIME_RE = re.compile(r"^(\d{1,2}):(\d{2})$")
 
+VENUES = {
+    "01": "桐生", "02": "戸田", "03": "江戸川", "04": "平和島", "05": "多摩川", "06": "浜名湖",
+    "07": "蒲郡", "08": "常滑", "09": "津", "10": "三国", "11": "びわこ", "12": "住之江",
+    "13": "尼崎", "14": "鳴門", "15": "丸亀", "16": "児島", "17": "宮島", "18": "徳山",
+    "19": "下関", "20": "若松", "21": "芦屋", "22": "福岡", "23": "唐津", "24": "大村",
+}
+
+
+def detect_venue(paths):
+    """出走表の文字から会場を当てる（いちばん多く出てくる会場名。2番目の倍以上出てくるときだけ）。
+    戻り値 (jcd, 会場名) か None。写真・文字の入っていないPDFは読まない。"""
+    import subprocess
+    from collections import Counter
+
+    text = ""
+    for p in paths:
+        if str(p).lower().endswith(".pdf"):
+            try:
+                text += subprocess.run(["pdftotext", "-l", "2", str(p), "-"], capture_output=True, text=True,
+                                       timeout=60).stdout
+            except Exception:  # noqa: BLE001
+                pass
+    t = _z2h(text).replace(" ", "").replace("\u3000", "")
+    # 選手の支部・出身地（福岡・徳山など）と取り違えないよう、「住之江締切予定」「住之江勝率」のように
+    # 会場の欄の見出しとして出てくる会場名だけを数える
+    c = Counter({j: n for j, v in VENUES.items()
+                 if (n := len(re.findall(re.escape(v) + r"(?=締切|勝率|コース|艇番|2連|3連)", t)))}).most_common(2)
+    if not c or c[0][1] < 2 or (len(c) > 1 and c[0][1] < 2 * c[1][1]):
+        return None
+    return c[0][0], VENUES[c[0][0]]
+
 
 def _z2h(s):
     return unicodedata.normalize("NFKC", str(s))
 
 
+def _label_left(ws, w, width=160):
+    """時刻のすぐ左（同じ行）にある見出しの文字（「締切予定」「スタート展示予定」など）。"""
+    return "".join(_z2h(v["text"]) for v in sorted(ws, key=lambda v: v["x0"])
+                   if abs(v["top"] - w["top"]) < 4 and w["x0"] - width < v["x0"] < w["x0"])
+
+
 def _times(ws):
+    """締切時刻の候補。「スタート展示予定」「展示」など締切ではない見出しの付いた時刻は使わない。"""
     out = []
     for w in ws:
         t = _z2h(w["text"]).replace("：", ":")
         m = TIME_RE.match(t)
         if m and 7 <= int(m.group(1)) <= 21:
+            label = _label_left(ws, w)
+            if "展示" in label and "締切" not in label:
+                continue
             out.append((w, f"{int(m.group(1)):02d}:{m.group(2)}"))
     return out
 
@@ -168,7 +209,7 @@ def page_blocks(page, known_ids, ws=None):
                     if 0 < top - w["top"] < pitch * 6 and abs(w["x0"] - x) < 360]
             if not cand:
                 continue
-            cand.sort(key=lambda c: (c[0] // pitch, c[1]))
+            cand.sort(key=lambda c: (c[0] // pitch, c[1], c[0]))
             rows = []
             for w in r:
                 ints, decs = _num_tokens(ws, w["top"], w["x0"], pitch)

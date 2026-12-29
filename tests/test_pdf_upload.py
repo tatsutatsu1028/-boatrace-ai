@@ -27,3 +27,10 @@ def test_number_races_every_other():
     assert [r["race_no"] for r in pdf_generic.number_races(races)] == [1, 3, 5, 7]
     full = [{"deadline": d, "ids": []} for d in ("17:41", "18:08", "18:34", "19:03", "20:25")]
     assert [r["race_no"] for r in pdf_generic.number_races(full)] == [1, 2, 3, 4, 7]
+
+
+def test_exhibition_time_is_not_deadline():
+    # 「スタート展示予定 11:40」は締切ではない（1Rの締切は「締切予定 12:02」）
+    ws = [{"text": "スタート展示予定", "x0": 72, "top": 145}, {"text": "11:40", "x0": 148, "top": 143},
+          {"text": "住之江締切予定", "x0": 72, "top": 154}, {"text": "12:02", "x0": 148, "top": 154}]
+    assert [t for _, t in pdf_generic._times(ws)] == ["12:02"]
