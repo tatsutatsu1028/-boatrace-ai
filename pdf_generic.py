@@ -24,6 +24,96 @@ VENUES = {
 }
 
 
+def _pdf_titles(paths):
+    """PDFの文書タイトル（Shift_JIS のまま入っていることがあるので読める形にする）。"""
+    out = []
+    for p in paths:
+        if not str(p).lower().endswith(".pdf"):
+            continue
+        try:
+            import pdfplumber
+
+            with pdfplumber.open(p) as pdf:
+                t = (pdf.metadata or {}).get("Title") or ""
+        except Exception:  # noqa: BLE001
+            continue
+        if isinstance(t, bytes):
+            t = t.decode("cp932", "replace")
+        m = re.fullmatch(r"<([0-9A-Fa-f]+)>", str(t).strip())
+        if m:
+            try:
+                t = bytes.fromhex(m.group(1)).decode("cp932", "replace")
+            except ValueError:
+                pass
+        out.append(_z2h(t))
+    return out
+
+
+_DAY_HEAD = {"初日": 1, "2日": 2, "3日": 3, "4日": 4, "5日": 5, "6日": 6, "7日": 7}
+_CIRCLED = set("①②③④⑤⑥")
+
+
+def _day_from_results(path):
+    """今節成績の欄（初日〜6日）で、着順（①〜⑥）が入っているいちばん右の日の次を「何日目」とする。
+    見出しが見つからなければ None。"""
+    try:
+        import pdfplumber
+
+        with pdfplumber.open(path) as pdf:
+            ws = pdf.pages[0].extract_words()
+    except Exception:  # noqa: BLE001
+        return None
+    heads = sorted(((w["x0"] + w["x1"]) / 2, _DAY_HEAD[_z2h(w["text"])]) for w in ws if _z2h(w["text"]) in _DAY_HEAD)
+    if len(heads) < 3:
+        return None
+    top = max(w["top"] for w in ws if _z2h(w["text"]) in _DAY_HEAD)
+    pitch = (heads[-1][0] - heads[0][0]) / max(1, len(heads) - 1)
+    last = 0
+    for w in ws:
+        if w["top"] <= top + 5 or not any(ch in _CIRCLED for ch in w["text"]):
+            continue
+        x = (w["x0"] + w["x1"]) / 2
+        if heads[0][0] - pitch / 2 <= x <= heads[-1][0] + pitch / 2:
+            last = max(last, min(heads, key=lambda h: abs(h[0] - x))[1])
+    return min(last + 1, 7)
+
+
+def detect_meet(paths, names=(), today=None):
+    """出走表のファイル名・PDFの文書タイトルから {"date": YYYYMMDD, "day_no": n} を読む（読めた分だけ）。
+    日付は今日の前日〜2日後のものだけ使う（古い・関係のない数字を拾わないため）。"""
+    import datetime as _dt
+
+    today = today or (_dt.datetime.utcnow() + _dt.timedelta(hours=9)).date()
+    texts = [_z2h(n) for n in names if n] + _pdf_titles(paths)
+    out = {}
+    for t in texts:
+        for m in re.finditer(r"(20\d{2})[-/._年]?(\d{2})[-/._月]?(\d{2})", t):
+            try:
+                d = _dt.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+            except ValueError:
+                continue
+            if -1 <= (d - today).days <= 2 and "date" not in out:
+                out["date"] = d.strftime("%Y%m%d")
+        m = re.search(r"第(\d)日|(\d)日目", t)
+        if m and "day_no" not in out:
+            out["day_no"] = int(m.group(1) or m.group(2))
+        if "最終日" in t and "final_day" not in out:
+            out["final_day"] = True
+    if "day_no" not in out:
+        for p in paths:
+            if str(p).lower().endswith(".pdf") and (d := _day_from_results(p)):
+                out["day_no"] = d
+                break
+    t = "".join(texts)
+    for pat, g in ((r"SG|グランプリ|クラシック|オールスター|グランドチャンピオン|オーシャンカップ|メモリアル|ダービー|チャレンジカップ", "SG"),
+                   (r"PG1|G1|GI(?!I)|クイーンズクライマックス|レディースチャンピオン|ヤングダービー|マスターズチャンピオン|周年記念|地区選手権", "G1"),
+                   (r"G2|GII(?!I)|モーターボート大賞|秩父宮妃", "G2"), (r"G3|GIII|オールレディース|企業杯", "G3")):
+        if re.search(pat, t):
+            out["grade"] = g
+            break
+    return out
+
+
 def detect_venue(paths):
     """出走表の文字から会場を当てる（いちばん多く出てくる会場名。2番目の倍以上出てくるときだけ）。
     戻り値 (jcd, 会場名) か None。写真・文字の入っていないPDFは読まない。"""

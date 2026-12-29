@@ -135,12 +135,26 @@ def run(req, files, log=print):
 
     t0 = time.time()
     req = dict(req)
-    date, jcd = str(req["race_date"]), str(req["jcd"]).zfill(2)
     note = []
+    # 日付・何日目が「自動」（00000000・0）のときは、出走表のファイル名・PDFの文書タイトルから読む
+    meet = pdf_generic.detect_meet(files, req.get("file_names") or []) if files else {}
+    if str(req.get("race_date")) in ("", "00000000"):
+        req["race_date"] = meet.get("date") or (pd.Timestamp.now(tz="Asia/Tokyo").strftime("%Y%m%d"))
+        if not meet.get("date"):
+            note.append("出走表から日付を読めなかったので、今日のレースとして予想しました。")
+    if req.get("grade") in (None, "", "自動"):
+        # グレード・何日目・最終日も「自動」: 出走表の題名と今節成績の欄から読む（読めなければ一般・1日目）
+        req["grade"] = meet.get("grade") or "一般"
+        req["day_no"] = meet.get("day_no") or 1
+        req["final_day"] = bool(meet.get("final_day"))
+        if files and not meet.get("day_no"):
+            note.append("出走表から何日目かを読めなかったので、1日目として予想しました。")
+    date, jcd = str(req["race_date"]), str(req["jcd"]).zfill(2)
     det = pdf_generic.detect_venue(files) if files else None
     if det and det[0] != jcd:
         # 選んだ会場と出走表の会場が違うとき（選び忘れなど）は、出走表の会場で予想する
-        note.append(f"出走表は{det[1]}のものだったので、会場を{req.get('venue') or '選んだ会場'}から{det[1]}に直しました。")
+        if jcd != "00":
+            note.append(f"出走表は{det[1]}のものだったので、会場を{req.get('venue') or '選んだ会場'}から{det[1]}に直しました。")
         jcd, req["jcd"], req["venue"] = det[0], det[0], det[1]
     elif jcd == "00":
         raise ValueError("出走表から会場を読めませんでした。会場を選んでください。")
@@ -160,7 +174,8 @@ def run(req, files, log=print):
                       "manual": bool(r.get("manual")),
                       "motor": any(r.get("motors") or []), "boat": any(r.get("boats") or [])} for r in races],
            "warnings": note + warnings_for(races), "cands": [], "pre_rows": [], "man_rows": [],
-           "jcd": jcd, "venue": req["venue"]}
+           "jcd": jcd, "venue": req["venue"], "race_date": date, "grade": req["grade"],
+           "day_no": int(req["day_no"]), "final_day": bool(req.get("final_day"))}
     races = [r for r in races if len(r["ids"]) == 6]
     if not races:
         return out
@@ -239,6 +254,7 @@ def main_request(rid):
                 p.write_bytes(base64.b64decode(f["b64"]))
                 paths.append(str(p))
             print(f"[PDF_UPLOAD] {rid} ファイル {len(paths)}", flush=True)
+            req["file_names"] = [str(f.get("name") or "") for f in req.get("files") or []]
             if req.get("exhibition"):
                 result = run_post({k: v for k, v in req.items() if k != "files"}, paths)
             else:
@@ -246,8 +262,10 @@ def main_request(rid):
                 result = run({k: v for k, v in req.items() if k != "files"}, paths,
                              log=lambda m: print("[PDF_UPLOAD]", re.sub(r"/\S+", "", str(m))[:80], flush=True))
         done = {"status": "done", "finished_at": "now()", "result": result, "files": None}
-        if result.get("jcd") and result["jcd"] != req["jcd"]:  # 出走表の会場に直したとき（一覧への登録もこの会場で）
-            done.update(jcd=result["jcd"], venue=result["venue"])
+        # 出走表から読んだ会場・日付・何日目に直したとき（一覧への登録もこの値で）
+        for k in ("jcd", "venue", "race_date", "grade", "day_no", "final_day"):
+            if k in result and result[k] != req.get(k):
+                done[k] = result[k]
         patch(rid, done)
         print(f"[PDF_UPLOAD] {rid} 完了", flush=True)
     except Exception as e:  # noqa: BLE001

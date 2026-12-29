@@ -51,19 +51,22 @@ def _manual_help():
 def _form(venues):
     today = datetime.now(JST).date()
     with st.form("pdf_upload_form"):
-        c1, c2 = st.columns(2)
-        d = c1.date_input("日付", value=today, min_value=today, max_value=today + timedelta(days=1))
-        # 既定は「出走表から自動」（PDFの文字から会場を読む。選び忘れで別の会場になるのを防ぐ）
-        codes = ["00"] + list(venues.keys())
-        jcd = c2.selectbox("会場", codes, format_func=lambda c: "出走表から自動" if c == "00" else f"{c} {venues[c]}")
-        c3, c4, c5 = st.columns(3)
-        grade = c3.selectbox("グレード", GRADES)
-        day_no = c4.number_input("何日目", min_value=1, max_value=7, value=1)
-        final_day = c5.checkbox("最終日")
         ups = st.file_uploader("出走表（PDF・写真。複数可）", type=["pdf", "png", "jpg", "jpeg"],
                                accept_multiple_files=True)
-        extra = st.text_area("手で打つレース（任意）", height=90)
-        _manual_help()
+        st.caption("日付・会場・グレード・何日目は出走表から自動で読みます。")
+        with st.expander("手で打つとき・自動で読めなかったとき"):
+            c1, c2 = st.columns(2)
+            days = ["auto", today, today + timedelta(days=1)]
+            d = c1.selectbox("日付", days, format_func=lambda x: "出走表から自動" if x == "auto" else x.strftime("%m/%d"))
+            codes = ["00"] + list(venues.keys())
+            jcd = c2.selectbox("会場", codes, format_func=lambda c: "出走表から自動" if c == "00" else f"{c} {venues[c]}")
+            c3, c4, c5 = st.columns(3)
+            grade = c3.selectbox("グレード", ["自動"] + GRADES,
+                                 help="「自動」のときは何日目・最終日も出走表から読みます")
+            day_no = c4.number_input("何日目", min_value=1, max_value=7, value=1)
+            final_day = c5.checkbox("最終日")
+            extra = st.text_area("手で打つレース（任意）", height=90)
+            _manual_help()
         go = st.form_submit_button("予想する", type="primary", use_container_width=True)
     if not go:
         return
@@ -80,8 +83,12 @@ def _form(venues):
     if sum(len(f["b64"]) for f in files) > MAX_MB * 1024 * 1024 * 4 / 3:
         st.error(f"ファイルが大きすぎます（合わせて {MAX_MB}MB まで）。出走表のページだけにしてください。")
         return
-    meta = {"date": d.strftime("%Y%m%d"), "jcd": jcd, "venue": venues.get(jcd, ""), "grade": grade, "day_no": int(day_no),
-            "final_day": bool(final_day)}
+    if not files and (d == "auto" or jcd == "00" or grade == "自動"):
+        st.error("手で打つときは、日付・会場・グレードを選んでください。")
+        return
+    # 自動のところは 00000000・00・「自動」で送り、Actions が出走表から読んで直す
+    meta = {"date": "00000000" if d == "auto" else d.strftime("%Y%m%d"), "jcd": jcd, "venue": venues.get(jcd, ""),
+            "grade": grade, "day_no": int(day_no), "final_day": bool(final_day)}
     try:
         _create(meta, files=files or None, extra=lines or None)
     except Exception as e:  # noqa: BLE001
@@ -123,9 +130,11 @@ def _pct(v):
 
 def _result(p, venues, is_admin=True):
     res, meta = p["result"], p["meta"]
-    if res.get("jcd"):  # 出走表から会場を読んだとき（直したとき）はその会場
-        meta = {**meta, "jcd": res["jcd"], "venue": res.get("venue") or meta["venue"]}
-        p["meta"] = meta
+    # 出走表から読んだ日付・会場・グレード・何日目（自動のとき・直したとき）
+    got = {"date": res.get("race_date"), "jcd": res.get("jcd"), "venue": res.get("venue"), "grade": res.get("grade"),
+           "day_no": res.get("day_no"), "final_day": res.get("final_day")}
+    meta = {**meta, **{k: v for k, v in got.items() if v not in (None, "")}}
+    p["meta"] = meta
     title = f"{meta['date'][4:6]}/{meta['date'][6:]} {meta['venue']}（{meta['grade']}・{meta['day_no']}日目）"
     st.markdown(f"#### {title}")
     for w in res.get("warnings") or []:

@@ -34,3 +34,12 @@ def test_exhibition_time_is_not_deadline():
     ws = [{"text": "スタート展示予定", "x0": 72, "top": 145}, {"text": "11:40", "x0": 148, "top": 143},
           {"text": "住之江締切予定", "x0": 72, "top": 154}, {"text": "12:02", "x0": 148, "top": 154}]
     assert [t for _, t in pdf_generic._times(ws)] == ["12:02"]
+
+
+def test_detect_meet_from_file_name():
+    import datetime
+
+    got = pdf_generic.detect_meet([], ["202612290402(クイーンズクライマックス)第4日.pdf"], today=datetime.date(2026, 12, 29))
+    assert got == {"date": "20261229", "day_no": 4, "grade": "G1"}
+    # 古い日付は使わない
+    assert "date" not in pdf_generic.detect_meet([], ["20261101.pdf"], today=datetime.date(2026, 12, 29))
