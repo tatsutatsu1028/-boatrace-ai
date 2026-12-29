@@ -53,8 +53,9 @@ def _form(venues):
     with st.form("pdf_upload_form"):
         c1, c2 = st.columns(2)
         d = c1.date_input("日付", value=today, min_value=today, max_value=today + timedelta(days=1))
-        codes = list(venues.keys())
-        jcd = c2.selectbox("会場", codes, format_func=lambda c: f"{c} {venues[c]}")
+        # 既定は「出走表から自動」（PDFの文字から会場を読む。選び忘れで別の会場になるのを防ぐ）
+        codes = ["00"] + list(venues.keys())
+        jcd = c2.selectbox("会場", codes, format_func=lambda c: "出走表から自動" if c == "00" else f"{c} {venues[c]}")
         c3, c4, c5 = st.columns(3)
         grade = c3.selectbox("グレード", GRADES)
         day_no = c4.number_input("何日目", min_value=1, max_value=7, value=1)
@@ -79,7 +80,7 @@ def _form(venues):
     if sum(len(f["b64"]) for f in files) > MAX_MB * 1024 * 1024 * 4 / 3:
         st.error(f"ファイルが大きすぎます（合わせて {MAX_MB}MB まで）。出走表のページだけにしてください。")
         return
-    meta = {"date": d.strftime("%Y%m%d"), "jcd": jcd, "venue": venues[jcd], "grade": grade, "day_no": int(day_no),
+    meta = {"date": d.strftime("%Y%m%d"), "jcd": jcd, "venue": venues.get(jcd, ""), "grade": grade, "day_no": int(day_no),
             "final_day": bool(final_day)}
     try:
         _create(meta, files=files or None, extra=lines or None)
@@ -122,6 +123,9 @@ def _pct(v):
 
 def _result(p, venues, is_admin=True):
     res, meta = p["result"], p["meta"]
+    if res.get("jcd"):  # 出走表から会場を読んだとき（直したとき）はその会場
+        meta = {**meta, "jcd": res["jcd"], "venue": res.get("venue") or meta["venue"]}
+        p["meta"] = meta
     title = f"{meta['date'][4:6]}/{meta['date'][6:]} {meta['venue']}（{meta['grade']}・{meta['day_no']}日目）"
     st.markdown(f"#### {title}")
     for w in res.get("warnings") or []:
