@@ -32,6 +32,46 @@ def _rpc(name, payload, timeout=30):
     return sb_rpc.rpc(name, payload, timeout=timeout)
 
 
+@st.cache_data(ttl=60, show_spinner=False)
+def load_today(date8):
+    """その日に予想した会場ごとの、いちばん新しい朝の予想（pdf_request_today）。"""
+    return _rpc("pdf_request_today", {"p_race_date": date8}) or []
+
+
+def _open_saved(row):
+    """保存してある予想を開く（アップロードし直さなくても、その日のうちは見られる）。"""
+    res = row.get("result") or {}
+    meta = {"date": str(res.get("race_date") or ""), "jcd": row["jcd"], "venue": row["venue"], "grade": row["grade"],
+            "day_no": int(row["day_no"] or 1), "final_day": bool(row["final_day"])}
+    st.session_state[KEY] = {"id": str(row["id"]), "meta": meta, "started": time.time(), "result": res,
+                             "registered": row.get("register_status") if row.get("registered_at") else None}
+
+
+def _saved_bar(date8):
+    """今日予想した会場のボタン。押すとその会場の予想を開く。"""
+    try:
+        rows = load_today(date8)
+    except Exception as e:  # noqa: BLE001
+        print("[PDF_UPLOAD] today error:", type(e).__name__, flush=True)
+        return
+    if not rows:
+        return
+    p = st.session_state.get(KEY) or {}
+    st.caption("📂 今日予想した会場（押すと開きます）")
+    cols = st.columns(min(len(rows) + 1, 4))
+    for i, row in enumerate(rows):
+        cur = p.get("id") == str(row["id"])
+        if cols[i % 4].button(row["venue"], key=f"pdf_open_{row['id']}", type="primary" if cur else "secondary",
+                              use_container_width=True):
+            row = dict(row)
+            row["result"] = {**(row.get("result") or {}), "race_date": (row.get("result") or {}).get("race_date") or date8}
+            _open_saved(row)
+            st.rerun()
+    if cols[len(rows) % 4].button("＋ 新しい出走表", key="pdf_new", use_container_width=True):
+        st.session_state.pop(KEY, None)
+        st.rerun()
+
+
 def _create(meta, files=None, extra=None, races=None):
     rid = _rpc("pdf_request_create", {
         "p_race_date": meta["date"], "p_jcd": meta["jcd"], "p_venue": meta["venue"], "p_grade": meta["grade"],
@@ -112,6 +152,7 @@ def _wait():
     state = row.get("status") or "queued"
     if state == "done":
         p["result"] = row.get("result") or {}
+        load_today.clear()
         st.rerun()
     if state == "error" or elapsed > WAIT_SECONDS:
         p["error"] = row.get("error") or f"{WAIT_SECONDS // 60}分待っても終わりませんでした"
@@ -190,6 +231,7 @@ def _result(p, venues, is_admin=True):
         if st.button("一覧に登録する", key=f"pdf_reg_{p['id']}", disabled=bool(done), type="primary"):
             try:
                 p["registered"] = _rpc("pdf_request_register", {"p_id": p["id"]})
+                load_today.clear()
                 for mod in ("picks_list_view",):
                     try:
                         m = __import__(mod)
@@ -210,14 +252,12 @@ def render(venues=None, is_admin=True):
     st.subheader("🌅 朝の予想（出走表から）")
     st.caption("会場サイトの出走表（PDF・写真）をアップロードすると、朝の予想（展示前モデル）を出します。"
                "公式サイトにはアクセスしません。")
+    _saved_bar(datetime.now(JST).strftime("%Y%m%d"))
     p = st.session_state.get(KEY)
     if p and p.get("error"):
         st.error(f"予想できませんでした: {p['error']}")
     if p and p.get("result") is not None:
         _result(p, venues, is_admin)
-        if st.button("別の出走表を予想する"):
-            st.session_state.pop(KEY, None)
-            st.rerun()
         return
     if p and not p.get("error"):
         _wait()
