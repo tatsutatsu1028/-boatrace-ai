@@ -54,8 +54,12 @@ _CIRCLED = set("①②③④⑤⑥")
 
 
 def _day_from_results(path):
-    """今節成績の欄（初日〜6日）で、着順（①〜⑥）が入っているいちばん右の日の次を「何日目」とする。
-    見出しが見つからなければ None。"""
+    """何日目かを1ページ目から読む。
+    1) 今節成績の見出しの行より上に「4日目」のように書いてあればそれ（戸田など）
+    2) 今節成績の欄（初日〜7日）で、着順（①〜⑥）が入っているいちばん右の日の次（住之江など）
+    読めなければ None。"""
+    from collections import Counter
+
     try:
         import pdfplumber
 
@@ -63,14 +67,24 @@ def _day_from_results(path):
             ws = pdf.pages[0].extract_words()
     except Exception:  # noqa: BLE001
         return None
-    heads = sorted(((w["x0"] + w["x1"]) / 2, _DAY_HEAD[_z2h(w["text"])]) for w in ws if _z2h(w["text"]) in _DAY_HEAD)
+
+    def key(w):
+        return _z2h(w["text"]).removesuffix("目")
+
+    cand = [w for w in ws if key(w) in _DAY_HEAD]
+    if not cand:
+        return None
+    row = Counter(round(w["top"] / 4) for w in cand).most_common(1)[0][0] * 4  # 今節成績の見出しの行
+    above = [w for w in cand if w["top"] < row - 12 and _z2h(w["text"]).endswith("日目")]
+    if above:
+        return _DAY_HEAD[key(min(above, key=lambda w: w["top"]))]
+    heads = sorted(((w["x0"] + w["x1"]) / 2, _DAY_HEAD[key(w)]) for w in cand if abs(w["top"] - row) <= 6)
     if len(heads) < 3:
         return None
-    top = max(w["top"] for w in ws if _z2h(w["text"]) in _DAY_HEAD)
-    pitch = (heads[-1][0] - heads[0][0]) / max(1, len(heads) - 1)
+    pitch = (heads[-1][0] - heads[0][0]) / max(1, heads[-1][1] - heads[0][1])
     last = 0
     for w in ws:
-        if w["top"] <= top + 5 or not any(ch in _CIRCLED for ch in w["text"]):
+        if w["top"] <= row + 5 or not any(ch in _CIRCLED for ch in w["text"]):
             continue
         x = (w["x0"] + w["x1"]) / 2
         if heads[0][0] - pitch / 2 <= x <= heads[-1][0] + pitch / 2:
@@ -86,6 +100,24 @@ def detect_meet(paths, names=(), today=None):
     today = today or (_dt.datetime.utcnow() + _dt.timedelta(hours=9)).date()
     texts = [_z2h(n) for n in names if n] + _pdf_titles(paths)
     out = {}
+    body = ""
+    for p in paths:
+        if str(p).lower().endswith(".pdf"):
+            try:
+                import subprocess
+
+                body += subprocess.run(["pdftotext", "-l", "1", str(p), "-"], capture_output=True, text=True,
+                                       timeout=60).stdout
+            except Exception:  # noqa: BLE001
+                pass
+    for m in re.finditer(r"(20\d{2})年(\d{1,2})月(\d{1,2})日", _z2h(body).replace(" ", "")):
+        try:
+            d = _dt.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        except ValueError:
+            continue
+        if -1 <= (d - today).days <= 2:
+            out["date"] = d.strftime("%Y%m%d")
+            break
     for t in texts:
         for m in re.finditer(r"(20\d{2})[-/._年]?(\d{2})[-/._月]?(\d{2})", t):
             try:
