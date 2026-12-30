@@ -54,8 +54,12 @@ _CIRCLED = set("①②③④⑤⑥")
 
 
 def _day_from_results(path):
-    """今節成績の欄（初日〜6日）で、着順（①〜⑥）が入っているいちばん右の日の次を「何日目」とする。
-    見出しが見つからなければ None。"""
+    """何日目かを1ページ目から読む。
+    1) 今節成績の見出しの行より上に「4日目」のように書いてあればそれ（戸田など）
+    2) 今節成績の欄（初日〜7日）で、着順（①〜⑥）が入っているいちばん右の日の次（住之江など）
+    読めなければ None。"""
+    from collections import Counter
+
     try:
         import pdfplumber
 
@@ -63,14 +67,24 @@ def _day_from_results(path):
             ws = pdf.pages[0].extract_words()
     except Exception:  # noqa: BLE001
         return None
-    heads = sorted(((w["x0"] + w["x1"]) / 2, _DAY_HEAD[_z2h(w["text"])]) for w in ws if _z2h(w["text"]) in _DAY_HEAD)
+
+    def key(w):
+        return _z2h(w["text"]).removesuffix("目")
+
+    cand = [w for w in ws if key(w) in _DAY_HEAD]
+    if not cand:
+        return None
+    row = Counter(round(w["top"] / 4) for w in cand).most_common(1)[0][0] * 4  # 今節成績の見出しの行
+    above = [w for w in cand if w["top"] < row - 12 and _z2h(w["text"]).endswith("日目")]
+    if above:
+        return _DAY_HEAD[key(min(above, key=lambda w: w["top"]))]
+    heads = sorted(((w["x0"] + w["x1"]) / 2, _DAY_HEAD[key(w)]) for w in cand if abs(w["top"] - row) <= 6)
     if len(heads) < 3:
         return None
-    top = max(w["top"] for w in ws if _z2h(w["text"]) in _DAY_HEAD)
-    pitch = (heads[-1][0] - heads[0][0]) / max(1, len(heads) - 1)
+    pitch = (heads[-1][0] - heads[0][0]) / max(1, heads[-1][1] - heads[0][1])
     last = 0
     for w in ws:
-        if w["top"] <= top + 5 or not any(ch in _CIRCLED for ch in w["text"]):
+        if w["top"] <= row + 5 or not any(ch in _CIRCLED for ch in w["text"]):
             continue
         x = (w["x0"] + w["x1"]) / 2
         if heads[0][0] - pitch / 2 <= x <= heads[-1][0] + pitch / 2:
@@ -86,6 +100,24 @@ def detect_meet(paths, names=(), today=None):
     today = today or (_dt.datetime.utcnow() + _dt.timedelta(hours=9)).date()
     texts = [_z2h(n) for n in names if n] + _pdf_titles(paths)
     out = {}
+    body = ""
+    for p in paths:
+        if str(p).lower().endswith(".pdf"):
+            try:
+                import subprocess
+
+                body += subprocess.run(["pdftotext", "-l", "1", str(p), "-"], capture_output=True, text=True,
+                                       timeout=60).stdout
+            except Exception:  # noqa: BLE001
+                pass
+    for m in re.finditer(r"(20\d{2})年(\d{1,2})月(\d{1,2})日", _z2h(body).replace(" ", "")):
+        try:
+            d = _dt.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        except ValueError:
+            continue
+        if -1 <= (d - today).days <= 2:
+            out["date"] = d.strftime("%Y%m%d")
+            break
     for t in texts:
         for m in re.finditer(r"(20\d{2})[-/._年]?(\d{2})[-/._月]?(\d{2})", t):
             try:
@@ -114,9 +146,26 @@ def detect_meet(paths, names=(), today=None):
     return out
 
 
-def detect_venue(paths):
-    """出走表の文字から会場を当てる（いちばん多く出てくる会場名。2番目の倍以上出てくるときだけ）。
-    戻り値 (jcd, 会場名) か None。写真・文字の入っていないPDFは読まない。"""
+ROMAJI = {"01": "kiryu", "02": "toda", "03": "edogawa", "04": "heiwajima", "05": "tamagawa", "06": "hamanako",
+          "07": "gamagori", "08": "tokoname", "09": "tsu", "10": "mikuni", "11": "biwako", "12": "suminoe",
+          "13": "amagasaki", "14": "naruto", "15": "marugame", "16": "kojima", "17": "miyajima", "18": "tokuyama",
+          "19": "shimonoseki", "20": "wakamatsu", "21": "ashiya", "22": "fukuoka", "23": "karatsu", "24": "omura"}
+# 選手の支部・出身地や名字にも出てくる会場名（全体の数では決めない）
+_AMBIGUOUS = {"22", "09", "02", "20", "24", "01", "10", "21"}
+
+
+def _pick_top(counter, need=1):
+    c = counter.most_common(2)
+    if not c or c[0][1] < need or (len(c) > 1 and c[0][1] < 2 * c[1][1]):
+        return None
+    return c[0][0]
+
+
+def detect_venue(paths, names=()):
+    """出走表から会場を当てる。戻り値 (jcd, 会場名) か None。
+    1) 「住之江締切予定」「ボートレース住之江」「住之江競艇」のように会場として書かれた会場名
+    2) ファイル名・PDFの題名・本文のローマ字（suminoe など）
+    3) 本文全体でいちばん多い会場名（支部・名字と紛らわしい会場は除く。2番目の倍以上のときだけ）"""
     import subprocess
     from collections import Counter
 
@@ -129,13 +178,18 @@ def detect_venue(paths):
             except Exception:  # noqa: BLE001
                 pass
     t = _z2h(text).replace(" ", "").replace("\u3000", "")
-    # 選手の支部・出身地（福岡・徳山など）と取り違えないよう、「住之江締切予定」「住之江勝率」のように
-    # 会場の欄の見出しとして出てくる会場名だけを数える
-    c = Counter({j: n for j, v in VENUES.items()
-                 if (n := len(re.findall(re.escape(v) + r"(?=締切|勝率|コース|艇番|2連|3連)", t)))}).most_common(2)
-    if not c or c[0][1] < 2 or (len(c) > 1 and c[0][1] < 2 * c[1][1]):
-        return None
-    return c[0][0], VENUES[c[0][0]]
+    head = r"(?:ボートレース|BOATRACE|BOAT RACE|BOATRACE|競艇場|ボートピア)"
+    tail = r"(?=締切|勝率|コース|艇番|2連|3連|競艇|ボート|競走場|一般戦|周年|市長|町長|大賞|杯)"
+    found = Counter({j: n for j, v in VENUES.items()
+                     if (n := len(re.findall(re.escape(v) + tail, t)) + len(re.findall(head + re.escape(v), t)))})
+    j = _pick_top(found)
+    if not j:
+        latin = (" ".join(str(n) for n in names) + " " + " ".join(_pdf_titles(paths)) + " " + text).lower()
+        j = _pick_top(Counter({k: n for k, r in ROMAJI.items() if len(r) > 3
+                           and (n := len(re.findall(r"(?<![a-z])" + r, latin)))}))
+    if not j:
+        j = _pick_top(Counter({k: n for k, v in VENUES.items() if k not in _AMBIGUOUS and (n := t.count(v))}), need=3)
+    return (j, VENUES[j]) if j else None
 
 
 def _z2h(s):

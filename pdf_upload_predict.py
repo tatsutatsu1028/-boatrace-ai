@@ -125,6 +125,10 @@ def load_history():
     return b_hist
 
 
+class NeedsInput(ValueError):
+    """使う人に選び直してもらうときのエラー（Actions の失敗にはしない＝失敗メールを送らない）。"""
+
+
 def run(req, files, log=print):
     """req: pdf_requests の行（files を除く）。files: ローカルのパス。戻り値は result（JSON にできる dict）。"""
     import pandas as pd
@@ -150,14 +154,15 @@ def run(req, files, log=print):
         if files and not meet.get("day_no"):
             note.append("出走表から何日目かを読めなかったので、1日目として予想しました。")
     date, jcd = str(req["race_date"]), str(req["jcd"]).zfill(2)
-    det = pdf_generic.detect_venue(files) if files else None
+    det = pdf_generic.detect_venue(files, req.get("file_names") or []) if files else None
     if det and det[0] != jcd:
         # 選んだ会場と出走表の会場が違うとき（選び忘れなど）は、出走表の会場で予想する
         if jcd != "00":
             note.append(f"出走表は{det[1]}のものだったので、会場を{req.get('venue') or '選んだ会場'}から{det[1]}に直しました。")
         jcd, req["jcd"], req["venue"] = det[0], det[0], det[1]
     elif jcd == "00":
-        raise ValueError("出走表から会場を読めませんでした。会場を選んでください。")
+        raise NeedsInput("出走表から会場を読めませんでした。「手で打つとき・自動で読めなかったとき」を開いて"
+                         "会場を選び、もう一度「予想する」を押してください。")
     b_hist = load_history()
     names = (b_hist.sort_values("race_date").drop_duplicates("racer_id", keep="last")
              .set_index("racer_id")["racer_name"].astype(str).to_dict())
@@ -272,7 +277,8 @@ def main_request(rid):
         traceback.print_exc()
         patch(rid, {"status": "error", "finished_at": "now()", "files": None,
                     "error": str(e) if isinstance(e, ValueError) else f"予想できませんでした（{type(e).__name__}）"})
-        raise
+        if not isinstance(e, NeedsInput):
+            raise
 
 
 if __name__ == "__main__":
